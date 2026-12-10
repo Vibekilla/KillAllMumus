@@ -10,6 +10,7 @@ const { createPool, migrate, claimScoresForPlayer } = require('./lib/db');
 const { mountBobinaAuth, sessionPlayer, configured: bobinaConfigured } = require('./lib/bobina-auth');
 const { resolveLinkedDisplay, fetchMini } = require('./lib/bobina-profile');
 const { getProgress, putProgress, ensureProgressColumn } = require('./lib/progress');
+const { assessScore } = require('./lib/score-guard');
 
 let sharp = null;
 try {
@@ -227,10 +228,27 @@ app.post('/api/scores', async (req, res) => {
     let { handle, score, kills, rank, mode, won, outfit } = req.body || {};
     // Anonymous players: X handle is the attribution key we persist
     handle = clean(handle, 16).replace(/^@+/, '').replace(/[^A-Za-z0-9_]/g, '');
-    score = Math.max(0, Math.min(999999999999, parseInt(score, 10) || 0));
-    kills = Math.max(0, Math.min(100000, parseInt(kills, 10) || 0));
-    rank = clean(rank, 3);
-    mode = /^(NORMAL|HARD|HELL)(\+\d{1,2})?$/.test(mode) ? mode : 'NORMAL';
+    const verdict = assessScore({
+      score,
+      kills,
+      rank: clean(rank, 3),
+      mode,
+    });
+    if (!verdict.ok) {
+      console.warn(
+        'POST /api/scores rejected',
+        verdict.reason,
+        'score', verdict.score,
+        'kills', verdict.kills,
+        'rank', clean(rank, 3),
+        'mode', clean(mode, 16)
+      );
+      return res.status(400).json({ ok: false, error: 'score rejected' });
+    }
+    score = verdict.score;
+    kills = verdict.kills;
+    rank = verdict.rank;
+    mode = verdict.mode;
     won = won ? 1 : 0;
     outfit = OUTFIT_KEYS.includes(outfit) ? outfit : 'og';
 
