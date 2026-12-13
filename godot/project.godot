@@ -15,6 +15,7 @@ config/icon="res://assets/textures/clear-0.png"
 
 Config="*res://autoload/Config.gd"
 FontBank="*res://autoload/FontBank.gd"
+EmojiBank="*res://autoload/EmojiBank.gd"
 GameState="*res://autoload/GameState.gd"
 DataRegistry="*res://autoload/DataRegistry.gd"
 ProgressStore="*res://autoload/ProgressStore.gd"

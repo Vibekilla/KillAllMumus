@@ -155,13 +155,26 @@ var _last_full_ellipse: Dictionary = {}
 ## All full circles / ellipses in the current path (Bobina ears, sleeves, shoes, blush)
 var _full_arcs: Array = []
 var _full_ellipses: Array = []
+## Full discs with no polyline. fill() uses a native circle; stroke() builds the ring once.
+var _naked: bool = false
+var _naked_list: Array = []
+var _emoji_bank = null
+## Shaped lines reused across frames. Font.draw_string builds and frees a RID every call.
+var _shaped: Dictionary = {}
+var _shaped_order: PackedStringArray = PackedStringArray()
+## One antialiased disc. Circles were 64-gons rebuilt every frame.
+static var _disc_tex: ImageTexture
 ## Last round_rect in local space — native 3-rect+4-circle fill (HUD chips)
 var _rr: Dictionary = {}
 
 func bind(n: CanvasItem) -> void:
 	node = n
+	# Mips keep the shared disc sharp at 1:1 (stage bg, Bobina) and smooth when tiny.
+	if n is CanvasItem:
+		n.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 	# Pay the one-time petal raster here, not on the first lotus volley.
 	_lotus_texture()
+	_disc_texture()
 
 func begin_frame() -> void:
 	var seen: Array = []
@@ -380,12 +393,47 @@ func _add_rid() -> RID:
 func _ci_circle(c: Vector2, r: float, col: Color) -> void:
 	if r < 0.05:
 		return
+	var tex := _disc_texture()
+	var rect := Rect2(c.x - r, c.y - r, r * 2.0, r * 2.0)
 	var rid := _rs_rid()
-	if rid.is_valid():
-		RenderingServer.canvas_item_add_circle(rid, c, r, col)
+	if rid.is_valid() and tex != null:
+		RenderingServer.canvas_item_add_texture_rect(rid, rect, tex.get_rid(), false, col)
+		return
+	if node and tex != null:
+		node.draw_texture_rect(tex, rect, false, col)
 		return
 	if node:
 		node.draw_circle(c, r, col)
+
+func _disc_texture() -> ImageTexture:
+	if _disc_tex != null:
+		return _disc_tex
+	const N := 256
+	var img := Image.create(N, N, false, Image.FORMAT_RGBA8)
+	var mid := (float(N) - 1.0) * 0.5
+	for y in N:
+		for x in N:
+			var d := Vector2(float(x) - mid, float(y) - mid).length()
+			var a := clampf(mid - d + 0.35, 0.0, 1.0)
+			img.set_pixel(x, y, Color(1, 1, 1, a))
+	img.generate_mipmaps()
+	_disc_tex = ImageTexture.create_from_image(img)
+	return _disc_tex
+
+func _shaped_line(f: Font, text: String, sz: int) -> TextLine:
+	var key := "%d|%d|%s" % [f.get_instance_id(), sz, text]
+	var found = _shaped.get(key, null)
+	if found is TextLine:
+		return found
+	var line := TextLine.new()
+	line.add_string(text, f, sz)
+	_shaped[key] = line
+	_shaped_order.append(key)
+	if _shaped_order.size() > 360:
+		var old := _shaped_order[0]
+		_shaped_order.remove_at(0)
+		_shaped.erase(old)
+	return line
 
 func _ci_tri_cols(a: Vector2, b: Vector2, c: Vector2, ca: Color, cb: Color, cc: Color) -> void:
 	var pts := PackedVector2Array([a, b, c])
@@ -398,14 +446,15 @@ func _ci_tri_cols(a: Vector2, b: Vector2, c: Vector2, ca: Color, cb: Color, cc: 
 		node.draw_polygon(pts, cols)
 
 func _ci_string(f: Font, p: Vector2, text: String, sz: int, col: Color) -> void:
-	if f == null:
+	if f == null or text == "":
 		return
+	var line := _shaped_line(f, text, sz)
 	var rid := _rs_rid()
 	if rid.is_valid():
-		f.draw_string(rid, p, text, HORIZONTAL_ALIGNMENT_LEFT, -1, sz, col)
+		line.draw(rid, p, col)
 		return
 	if node:
-		node.draw_string(f, p, text, HORIZONTAL_ALIGNMENT_LEFT, -1, sz, col)
+		line.draw(node.get_canvas_item(), p, col)
 
 func _ci_tex_rect(tex: Texture2D, dest: Rect2, col: Color = Color.WHITE) -> void:
 	if tex == null:
@@ -425,7 +474,7 @@ func _ci_tex_rect_region(tex: Texture2D, dest: Rect2, src: Rect2, col: Color = C
 		RenderingServer.canvas_item_add_texture_rect_region(rid, dest, tex.get_rid(), src, col)
 		return
 	if node:
-		node.draw_texture_rect_region(tex, dest, src)
+		node.draw_texture_rect_region(tex, dest, src, col)
 
 func _ci_tex_poly(pts: PackedVector2Array, cols: PackedColorArray, uvs: PackedVector2Array, tex: Texture2D) -> void:
 	if tex == null or pts.size() < 3:
@@ -552,21 +601,29 @@ func begin_path() -> void:
 	_last_full_ellipse = {}
 	_full_arcs.clear()
 	_full_ellipses.clear()
+	_naked = false
+	_naked_list.clear()
 	_rr = {}
 
 func close_path() -> void:
+	if _naked:
+		return
 	_path_closed = true
 	if _path.size() >= 1 and _path[0].distance_to(_path[_path.size() - 1]) > 0.05:
 		_path.append(_path[0])
 
 func move_to(x: float, y: float) -> void:
 	## HTML: moveTo starts a new subpath (legs, dual eyes lids, etc. must not connect)
+	if _naked:
+		_flush_naked()
 	if _path.size() > 0:
 		_subpaths.append(_path)
 		_path = PackedVector2Array()
 	_path.append(_xform * Vector2(x, y))
 
 func line_to(x: float, y: float) -> void:
+	if _naked:
+		_flush_naked()
 	_path.append(_xform * Vector2(x, y))
 
 func _all_subpaths() -> Array:
@@ -603,6 +660,13 @@ func arc(x: float, y: float, r: float, a0: float, a1: float, ccw: bool = false) 
 		}
 		_last_full_arc = info
 		_full_arcs.append(info)
+		if _can_naked():
+			info["kind"] = "arc"
+			_naked = true
+			_naked_list.append(info)
+			return
+	if _naked:
+		_flush_naked()
 	for i in range(steps + 1):
 		var t := float(i) / float(steps)
 		var ang := a0f + da * t
@@ -610,6 +674,8 @@ func arc(x: float, y: float, r: float, a0: float, a1: float, ccw: bool = false) 
 		_path.append(p)
 
 func quadratic_curve_to(cpx: float, cpy: float, x: float, y: float) -> void:
+	if _naked:
+		_flush_naked()
 	var p0 := _path[_path.size()-1] if _path.size() else _xform * Vector2.ZERO
 	var p1 := _xform * Vector2(cpx, cpy)
 	var p2 := _xform * Vector2(x, y)
@@ -621,6 +687,8 @@ func quadratic_curve_to(cpx: float, cpy: float, x: float, y: float) -> void:
 		_path.append(u*u*p0 + 2*u*t*p1 + t*t*p2)
 
 func bezier_curve_to(cp1x, cp1y, cp2x, cp2y, x, y) -> void:
+	if _naked:
+		_flush_naked()
 	var p0 := _path[_path.size()-1] if _path.size() else _xform * Vector2.ZERO
 	var p1 := _xform * Vector2(cp1x, cp1y)
 	var p2 := _xform * Vector2(cp2x, cp2y)
@@ -664,6 +732,13 @@ func ellipse(x, y, rx, ry, rot, a0, a1, ccw: bool = false) -> void:
 		}
 		_last_full_ellipse = info
 		_full_ellipses.append(info)
+		if _can_naked():
+			info["kind"] = "ellipse"
+			_naked = true
+			_naked_list.append(info)
+			return
+	if _naked:
+		_flush_naked()
 	var steps := 28
 	for i in range(steps + 1):
 		var t := float(i) / float(steps)
@@ -770,11 +845,102 @@ func _arc_corner(cx: float, cy: float, r: float, a0: float, a1: float) -> void:
 func rect(x, y, w, h) -> void:
 	move_to(x,y); line_to(x+w,y); line_to(x+w,y+h); line_to(x,y+h); close_path()
 
+func _can_naked() -> bool:
+	## Uniform translate/rotate/scale only. A gradient disc still needs the polyline predicate.
+	if _fill_grad != null:
+		return false
+	if not _path.is_empty() or not _subpaths.is_empty():
+		return false
+	var sc := _xform.get_scale()
+	return absf(absf(sc.x) - absf(sc.y)) <= 0.05
+
+func _clip_is_simple() -> bool:
+	if _clip.is_empty():
+		return true
+	var k := str(_clip.get("kind", ""))
+	return k == "rect" or k == "circle"
+
+func _flush_naked() -> void:
+	for info in _naked_list:
+		var pts := _disc_points(info)
+		for p in pts:
+			_path.append(p)
+	_naked = false
+	_naked_list.clear()
+
+func _disc_points(info: Dictionary) -> PackedVector2Array:
+	var pts := PackedVector2Array()
+	var kind := str(info.get("kind", "arc"))
+	var steps := 28 if kind == "ellipse" else 20
+	var c_local: Vector2 = info.get("c_local", Vector2.ZERO)
+	var rot_local := float(info.get("rot_local", 0.0))
+	for i in range(steps + 1):
+		var ang := TAU * float(i) / float(steps)
+		var lp: Vector2
+		if kind == "ellipse":
+			lp = Vector2(cos(ang) * float(info.get("rx_local", 1.0)), sin(ang) * float(info.get("ry_local", 1.0))).rotated(rot_local) + c_local
+		else:
+			lp = c_local + Vector2(cos(ang), sin(ang)) * float(info.get("r_local", 1.0))
+		pts.append(_xform * lp)
+	return pts
+
+func _stroke_naked() -> void:
+	var col := _c(_stroke)
+	var elw := _effective_lw()
+	var ab := Rect2()
+	var use_clip := not _clip.is_empty()
+	if use_clip:
+		ab = _clip_aabb()
+	for info in _naked_list:
+		var pts := _disc_points(info)
+		if use_clip and ab.size.x > 0.0 and ab.size.y > 0.0:
+			var kept := PackedVector2Array()
+			for p in pts:
+				if ab.grow(maxf(2.0, elw)).has_point(p):
+					kept.append(p)
+			if kept.size() < 2:
+				continue
+			pts = kept
+		if _shadow_blur > 0.05 and _shadow_col.a > 0.001:
+			var base_a := _shadow_col.a * _alpha
+			for li in range(2, 0, -1):
+				var t := float(li) / 2.0
+				var sc := _shadow_col
+				sc.a = base_a * 0.14 * t
+				var off := _shadow_blur * 0.08 * t
+				var shifted := PackedVector2Array()
+				for p in pts:
+					shifted.append(p + Vector2(off * 0.2, off * 0.35))
+				if shifted.size() >= 2:
+					_ci_polyline(shifted, sc, maxf(0.5, elw * 0.85))
+		_ci_polyline(pts, col, elw)
+
 func fill() -> void:
 	## HTML CanvasRenderingContext2D.fill — evenodd not used; nonzero fill via triangulation.
 	## Full-circle / multi-disc paths (ears, sleeves, shoes, blush) use native draw_circle.
 	if node == null:
 		return
+	if _naked:
+		if _rr.is_empty() and _clip_is_simple():
+			var col_n := _c(_fill)
+			for info in _naked_list:
+				if str(info.get("kind", "")) == "ellipse":
+					var ec: Vector2 = info.get("c", Vector2.ZERO)
+					var erx: float = float(info.get("rx", 0.0))
+					var ery: float = float(info.get("ry", 0.0))
+					var erot: float = float(info.get("rot", 0.0))
+					if erx > 0.05 and ery > 0.05 and _point_in_clip(ec):
+						_ci_xform(ec, erot, Vector2(erx, ery))
+						_ci_circle(Vector2.ZERO, 1.0, col_n)
+						_ci_xform_reset()
+				else:
+					var ac: Vector2 = info.get("c", Vector2.ZERO)
+					var ar: float = float(info.get("r", 0.0))
+					if ar > 0.05 and _point_in_clip(ac):
+						_draw_shadow_circle(ac, ar, col_n)
+						_ci_circle(ac, ar, col_n)
+			return
+		_flush_naked()
 	if _fill_grad == null and _clip.is_empty() and not _rr.is_empty() and _full_arcs.is_empty() and _full_ellipses.is_empty():
 		_fill_rr_native(_rr)
 		return
@@ -1276,6 +1442,9 @@ func stroke() -> void:
 	## HTML strokes each subpath independently (moveTo breaks — no leg-to-leg connector).
 	if node == null:
 		return
+	if _naked:
+		_stroke_naked()
+		return
 	var col := _c(_stroke)
 	var elw := _effective_lw()
 	var ab := Rect2()
@@ -1574,9 +1743,10 @@ func fill_text(text, x, y) -> void:
 	var f := _active_font()
 	if f == null:
 		return
+	var s := str(text)
 	var p := _xform * Vector2(x, y)
 	var sz := _font_size
-	var w := f.get_string_size(str(text), HORIZONTAL_ALIGNMENT_LEFT, -1, sz).x
+	var w := _text_width(f, s, sz)
 	if _align == "center":
 		p.x -= w * 0.5
 	elif _align == "right":
@@ -1590,8 +1760,8 @@ func fill_text(text, x, y) -> void:
 			var sc := _shadow_col
 			sc.a = base_a * 0.22 * t
 			var o := _shadow_blur * 0.08 * t
-			_ci_string(f, p + Vector2(0, o * 0.4), str(text), sz, sc)
-	_ci_string(f, p, str(text), sz, _c(_fill))
+			_draw_text_runs(f, s, p + Vector2(0, o * 0.4), sz, sc, true)
+	_draw_text_runs(f, s, p, sz, _c(_fill), false)
 
 func stroke_text(text, x, y) -> void:
 	if node == null:
@@ -1599,9 +1769,10 @@ func stroke_text(text, x, y) -> void:
 	var f := _active_font()
 	if f == null:
 		return
+	var s := str(text)
 	var p := _xform * Vector2(x, y)
 	var sz := _font_size
-	var w := f.get_string_size(str(text), HORIZONTAL_ALIGNMENT_LEFT, -1, sz).x
+	var w := _text_width(f, s, sz)
 	if _align == "center":
 		p.x -= w * 0.5
 	elif _align == "right":
@@ -1614,10 +1785,13 @@ func stroke_text(text, x, y) -> void:
 	if _lw >= 3.0:
 		offs.append_array([Vector2(-o, -o), Vector2(o, -o), Vector2(-o, o), Vector2(o, o)])
 	for d in offs:
-		_ci_string(f, p + d, str(text), sz, col)
+		_draw_text_runs(f, s, p + d, sz, col, true)
+	_draw_text_runs(f, s, p, sz, col, false)
 
 func clip() -> void:
 	## HTML ctx.clip() — intersect current path with active clip region.
+	if _naked:
+		_flush_naked()
 	var next := _path_to_clip(_path)
 	if next.is_empty():
 		return
@@ -1975,9 +2149,68 @@ func createLinearGradient(x0, y0, x1, y1) -> CanvasGradient:
 func createRadialGradient(x0, y0, r0, x1, y1, r1) -> CanvasGradient:
 	return create_radial_gradient(x0, y0, r0, x1, y1, r1)
 
+func _emoji_bank_node():
+	if _emoji_bank != null and is_instance_valid(_emoji_bank):
+		return _emoji_bank
+	var tree := Engine.get_main_loop() as SceneTree
+	if tree:
+		_emoji_bank = tree.root.get_node_or_null("/root/EmojiBank")
+	return _emoji_bank
+
+func _text_width(f: Font, s: String, sz: int) -> float:
+	var bank = _emoji_bank_node()
+	if bank != null and bank.has_method("needs_custom_measure") and bank.needs_custom_measure(s, f):
+		return float(bank.measure_width(s, f, sz))
+	if f == null or s == "":
+		return 0.0
+	return _shaped_line(f, s, sz).get_size().x
+
+func _draw_text_runs(f: Font, s: String, p: Vector2, sz: int, col: Color, shadow: bool) -> void:
+	var bank = _emoji_bank_node()
+	if bank == null or not bank.has_method("needs_custom_measure") or not bank.needs_custom_measure(s, f):
+		_ci_string(f, p, s, sz, col)
+		return
+	var pen := p.x
+	var i := 0
+	var run := ""
+	var run_font: Font = f
+	while i < s.length():
+		var cp := s.unicode_at(i)
+		if cp == 0xFE0F or cp == 0x200D:
+			i += 1
+			continue
+		var n: int = int(bank.draw_len(s, i, f)) if bank.has_method("draw_len") else int(bank.sequence_len(s, i))
+		if n > 0:
+			if run != "":
+				_ci_string(run_font, Vector2(pen, p.y), run, sz, col)
+				pen += run_font.get_string_size(run, HORIZONTAL_ALIGNMENT_LEFT, -1, sz).x
+				run = ""
+			var seq := s.substr(i, n)
+			var adv := float(bank.glyph_advance(seq, float(sz)))
+			var region: Rect2 = bank.glyph_region(seq)
+			if region.size.x > 1.0 and bank.tex != null:
+				var scale := float(sz) / float(bank.glyph_render_px())
+				var dh := region.size.y * scale
+				var top := p.y - float(bank.glyph_baseline()) * scale
+				var tint := col if shadow else Color(1, 1, 1, col.a)
+				_ci_tex_rect_region(bank.tex, Rect2(pen, top, adv, dh), region, tint)
+			pen += adv
+			i += n
+			continue
+		var use: Font = bank._font_for(f, cp)
+		if run != "" and use != run_font:
+			_ci_string(run_font, Vector2(pen, p.y), run, sz, col)
+			pen += run_font.get_string_size(run, HORIZONTAL_ALIGNMENT_LEFT, -1, sz).x
+			run = ""
+		run_font = use
+		run += s.substr(i, 1)
+		i += 1
+	if run != "":
+		_ci_string(run_font, Vector2(pen, p.y), run, sz, col)
+
 func measure_text(text) -> Dictionary:
 	var f := _active_font()
-	return {"width": f.get_string_size(str(text), HORIZONTAL_ALIGNMENT_LEFT, -1, _font_size).x}
+	return {"width": _text_width(f, str(text), _font_size)}
 
 func draw_lotus_petal() -> void:
 	## HTML lotusPetalImg: one 64px sprite, centered, already carrying shadowBlur 8.

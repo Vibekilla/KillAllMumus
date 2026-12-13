@@ -11,7 +11,11 @@ func set_tick(t: int) -> void:
 	tick = t
 
 func draw_circle_helper(x, y, r, col) -> void:
+	## Native disc. arc()+fill() still built a 21-point polyline and threw it away.
 	ctx.fill_style(col)
+	if ctx.has_method("fill_circle"):
+		ctx.fill_circle(float(x), float(y), float(r))
+		return
 	ctx.begin_path()
 	ctx.arc(float(x), float(y), float(r), 0, TAU)
 	ctx.fill()

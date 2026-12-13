@@ -62,6 +62,17 @@ func _run() -> void:
 	print("[PROF] enemies_alive=%d" % n_en)
 	await _wall("play-mobs", player)
 
+	if wd and wd.get("last_draw_usec") != null:
+		print("[PROF] world_draw_after=%.2fms" % (float(wd.last_draw_usec) / 1000.0))
+	if hudc and hudc.get("last_draw_usec") != null:
+		print("[PROF] hud_draw_after=%.2fms" % (float(hudc.last_draw_usec) / 1000.0))
+	var nb := 0
+	var pool = main.get_node_or_null("BulletPool")
+	if pool and pool.has_method("iter_active"):
+		for b in pool.iter_active():
+			if is_instance_valid(b) and b.active:
+				nb += 1
+	print("[PROF] bullets_active=%d enemies_after=%d" % [nb, root.get_tree().get_nodes_in_group("enemies").size()])
 	print("[PROF] engine_fps_now=%.1f" % Engine.get_frames_per_second())
 	print("[PROF] PASS")
 	quit(0)

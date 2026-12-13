@@ -76,7 +76,10 @@ func _row_width(font: Font, font_px: int, pad_x: float, sep: int) -> float:
 	var w := 0.0
 	for i in LINKS.size():
 		var lab := str(LINKS[i]["label"])
-		w += font.get_string_size(lab, HORIZONTAL_ALIGNMENT_LEFT, -1, font_px).x + pad_x * 2.0
+		var tw := font.get_string_size(lab, HORIZONTAL_ALIGNMENT_LEFT, -1, font_px).x
+		if EmojiBank and EmojiBank.has_method("measure_width"):
+			tw = EmojiBank.measure_width(lab, font, font_px)
+		w += tw + pad_x * 2.0
 		if i > 0:
 			w += float(sep)
 	return w
