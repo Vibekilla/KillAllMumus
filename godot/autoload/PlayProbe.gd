@@ -1,9 +1,8 @@
 extends Node
 ## Read-only web play probe. When the page URL contains probe=1, publishes
-## window.__kamProbe a few times a second. Gameplay does not read it.
+## window.__kamProbe every frame. Gameplay does not read it.
 
 var _on := false
-var _tick := 0
 
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
@@ -14,9 +13,6 @@ func _ready() -> void:
 
 func _process(_delta: float) -> void:
 	if not _on:
-		return
-	_tick += 1
-	if _tick % 10 != 0:
 		return
 	var tree := get_tree()
 	if tree == null:
@@ -41,9 +37,12 @@ func _process(_delta: float) -> void:
 	var player := tree.get_first_node_in_group("player")
 	var px := -1.0
 	var py := -1.0
-	if player and player.get("position") is Vector2:
-		px = float(player.position.x)
-		py = float(player.position.y)
+	var aim := 0.0
+	if player and player.get("global_position") is Vector2:
+		px = float(player.global_position.x)
+		py = float(player.global_position.y)
+	if player and "aim" in player:
+		aim = float(player.aim)
 	var payload := {
 		"state": GameState.State.keys()[GameState.state],
 		"gate": gate,
@@ -60,6 +59,12 @@ func _process(_delta: float) -> void:
 		"portal": StageFlow != null and StageFlow.clear_portal != null,
 		"shop_hut": StageFlow != null and StageFlow.clear_shop != null,
 		"dialog": StageFlow != null and StageFlow.dialog != null,
+		"shop_tab": str(StageFlow.shop_tab) if StageFlow else "",
+		"shop_sel": int(StageFlow.shop_sel) if StageFlow else 0,
+		"special": snappedf(float(GameState.special_meter), 0.1),
+		"aim": snappedf(aim, 0.01),
+		"boss": _boss(tree),
+		"threats": _threats(tree, Vector2(px, py)),
 		"pause": pause_on,
 		"settings": settings_on,
 		"sound": sound_on,
@@ -76,6 +81,35 @@ func _process(_delta: float) -> void:
 	}
 	var body := JSON.stringify(payload)
 	JavaScriptBridge.eval("window.__kamProbe=%s" % body, true)
+
+func _boss(tree: SceneTree) -> Array:
+	for b in tree.get_nodes_in_group("bosses"):
+		if not is_instance_valid(b):
+			continue
+		if b.get("dead") == true:
+			continue
+		if "hp" in b and float(b.hp) <= 0.0:
+			continue
+		var p: Vector2 = b.global_position
+		var hp := float(b.hp) if "hp" in b else -1.0
+		var mx := float(b.max_hp) if "max_hp" in b else -1.0
+		return [snappedf(p.x, 0.1), snappedf(p.y, 0.1), snappedf(hp, 0.1), snappedf(mx, 0.1)]
+	return []
+
+func _threats(tree: SceneTree, origin: Vector2) -> Array:
+	var raw: Array = []
+	for b in tree.get_nodes_in_group("enemy_bullet"):
+		if not is_instance_valid(b):
+			continue
+		var bp: Vector2 = b.global_position
+		raw.append([bp.distance_squared_to(origin), bp])
+	raw.sort_custom(func(a, c): return a[0] < c[0])
+	var out: Array = []
+	var n := mini(12, raw.size())
+	for i in n:
+		var bp2: Vector2 = raw[i][1]
+		out.append([snappedf(bp2.x, 0.1), snappedf(bp2.y, 0.1)])
+	return out
 
 func _vis(main: Node, path: String) -> bool:
 	if main == null:
