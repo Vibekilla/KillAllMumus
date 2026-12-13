@@ -12,6 +12,14 @@ var new_emblems: Array = []  # emblem ids earned this run
 var name_entry_open: bool = false
 var shoutouts_open: bool = false
 
+func _ready() -> void:
+	if ApiClient and not ApiClient.score_posted.is_connected(_on_score_posted):
+		ApiClient.score_posted.connect(_on_score_posted)
+
+func _on_score_posted(ok: bool) -> void:
+	if ok:
+		just_saved_score = true
+
 func apply_diff() -> void:
 	## HTML applyDiff
 	GameState.apply_difficulty()
@@ -220,25 +228,19 @@ func fetch_lb() -> void:
 	## HTML fetchLB
 	ApiClient.fetch_scores()
 
-func submit_score(handle: String = "") -> void:
-	## HTML submitScore
-	var h = handle.strip_edges().replace("@", "").replace("<", "").replace(">", "").replace(" ", "")
-	if h.length() > 15:
-		h = h.substr(0, 15)
-	if h != "":
-		ProgressStore.progress["handle"] = h
-		ProgressStore.queue_save()
-	var linked = ApiClient.authenticated
+func submit_score(_handle: String = "") -> void:
+	## HTML submitScore — the board name is the Bobina profile, not a typed handle.
+	if not ApiClient.is_authenticated():
+		return
 	var me: Dictionary = ApiClient.me
 	last_submit = {
-		"handle": str(me.get("xUsername", h)) if linked else h,
+		"handle": str(me.get("xUsername", "")),
 		"score": GameState.session_score,
 		"kills": GameState.total_kills,
-		"bcId": me.get("bcId") if linked else null,
-		"bobinaUsername": me.get("username") if linked else null,
+		"bcId": me.get("bcId"),
+		"bobinaUsername": me.get("username"),
 	}
 	var payload = {
-		"handle": h if not linked else str(me.get("xUsername", h)),
 		"score": GameState.session_score,
 		"kills": GameState.total_kills,
 		"rank": GameState.rank_letter(),
@@ -247,7 +249,26 @@ func submit_score(handle: String = "") -> void:
 		"outfit": GameState.selected_outfit,
 	}
 	ApiClient.submit_score(payload)
-	just_saved_score = true
+
+func pending_score_payload() -> Dictionary:
+	return {
+		"score": int(GameState.session_score),
+		"kills": int(GameState.total_kills),
+		"rank": GameState.rank_letter(),
+		"mode": GameState.mode_tag(),
+		"won": 1 if end_won else 0,
+		"outfit": str(GameState.selected_outfit),
+	}
+
+func publish_via_signin() -> void:
+	## Guest path: stash this run, then same-tab Bobina login. The return posts it.
+	if ApiClient.is_authenticated():
+		submit_score("")
+		name_entry_open = false
+		return
+	ApiClient.stash_pending_score(pending_score_payload())
+	name_entry_open = false
+	ApiClient.open_login()
 
 func lb_is_mine(e: Dictionary) -> bool:
 	## HTML lbIsMine — lastSubmit match (not only auth)
@@ -299,20 +320,16 @@ func tweet_result(won: bool) -> void:
 func show_name_entry_or_submit() -> void:
 	## HTML showNameEntry — linked users auto-submit
 	if ApiClient.authenticated:
-		var me: Dictionary = ApiClient.me
-		submit_score(str(me.get("xUsername", ProgressStore.progress.get("handle", ""))))
-		just_saved_score = true
+		submit_score("")
 		GameState.set_state(GameState.State.WIN if end_won else GameState.State.GAMEOVER)
 		name_entry_open = false
 		return
 	name_entry_open = true
 	GameState.set_state(GameState.State.WIN if end_won else GameState.State.GAMEOVER)
 
-func do_save_score(handle: String) -> void:
-	## HTML doSaveScore
-	submit_score(handle)
-	name_entry_open = false
-	just_saved_score = true
+func do_save_score(_handle: String = "") -> void:
+	## Former typed-handle save. Publishing now goes through Bobina sign-in.
+	publish_via_signin()
 
 func open_shoutouts() -> void:
 	shoutouts_open = true
