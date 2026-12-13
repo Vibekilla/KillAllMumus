@@ -704,7 +704,8 @@ func _draw_panel_landscape() -> void:
 	if pfrac > 0.04 and pw > 4.0:
 		ctx.save()
 		ctx.global_composite_operation("lighter")
-		var nfl := clampi(int(floor(pw / 18.0)), 1, 10)
+		# HTML: Math.max(1, Math.floor(pw/6)) — one tongue every 6px across the bar.
+		var nfl := maxi(1, int(floor(pw / 6.0)))
 		for i in range(nfl):
 			var fx := x + 18 + float(i) * 6.0
 			var fh := (2.5 + pfrac * 8.0) * (0.5 + 0.5 * absf(sin(float(tick) * 0.32 + float(i) * 1.2)))
