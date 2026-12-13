@@ -26,6 +26,11 @@ func _ready() -> void:
 	add_to_group("display_menu")
 	if scale_slider:
 		scale_slider.value = Config.display_scale * 100.0
+	var dim := get_node_or_null("Dim") as ColorRect
+	# HTML #display: a click on the dimmed page (not the card) closes.
+	if dim and not dim.gui_input.is_connected(_on_dim_gui):
+		dim.mouse_filter = Control.MOUSE_FILTER_STOP
+		dim.gui_input.connect(_on_dim_gui)
 	_ensure_chrome()
 	_style_once()
 	_refresh()
@@ -37,6 +42,15 @@ func open_menu() -> void:
 
 func close_menu() -> void:
 	visible = false
+
+func _on_dim_gui(event: InputEvent) -> void:
+	if not visible:
+		return
+	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
+		close_menu()
+		var dim := get_node_or_null("Dim") as Control
+		if dim:
+			dim.accept_event()
 
 func _ensure_chrome() -> void:
 	## Inject HTML-like section labels + scale presets if scene is still minimal.

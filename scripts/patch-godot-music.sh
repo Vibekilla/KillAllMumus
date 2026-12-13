@@ -31,6 +31,7 @@ if (
     and "ytShuffleJump" in html
     and "ytLanded" in html
     and "kamMusicNext" in html
+    and "landed: ytLanded" in html
 ):
     print("music bridge up to date in", html_path)
     raise SystemExit(0)

@@ -215,7 +215,7 @@ func _fit_resume_fold(pc: PanelContainer, vbox: VBoxContainer, max_h: float) -> 
 	_fit_pause_card(pc, vbox, max_h, 0)
 
 func _fit_pause_card(pc: PanelContainer, vbox: VBoxContainer, max_h: float, attempt: int) -> void:
-	## After layout, end the card on Resume. Display stays one scroll away, with no bar.
+	## After layout, end the card on Sound (under Resume). Display stays one scroll away, with no bar.
 	if not is_instance_valid(pc) or not is_instance_valid(vbox):
 		return
 	var scroll := pc.get_node_or_null("Scroll") as ScrollContainer
@@ -226,9 +226,15 @@ func _fit_pause_card(pc: PanelContainer, vbox: VBoxContainer, max_h: float, atte
 		if attempt < 4:
 			_fit_pause_card.bind(pc, vbox, max_h, attempt + 1).call_deferred()
 		return
+	# Sound sits under Resume and stays on the card. Display stays one scroll away.
+	var sound := vbox.get_node_or_null("SoundBtn") as Control
+	if sound and sound.position.y < 1.0 and attempt < 4:
+		_fit_pause_card.bind(pc, vbox, max_h, attempt + 1).call_deferred()
+		return
+	var tail := sound if sound and sound.position.y >= 1.0 else resume
 	var cap := maxf(120.0, max_h - _panel_chrome(pc))
 	var content_h := vbox.get_combined_minimum_size().y
-	var through := resume.position.y + resume.size.y
+	var through := tail.position.y + tail.size.y
 	if content_h <= cap + 1.0:
 		scroll.custom_minimum_size.y = content_h
 		scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
