@@ -8,6 +8,10 @@ var tick: int = 0
 var W: float = 960.0
 var H: float = 540.0
 var shop_btns: Array = []
+## HTML scArsenalBtn / menuBtn / next on stage-clear
+var sc_arsenal_btn: Dictionary = {}
+var sc_menu_btn: Dictionary = {}
+var sc_next_btn: Dictionary = {}
 var badger = null  # drawHoneyBadger optional
 var ported = null  # PortedDraw for 1:1 portrait bust
 
@@ -76,8 +80,15 @@ func drawStageClear(info: Dictionary) -> void:
 	var byy := 18.0
 	if img:
 		ctx.save()
+		# HTML shadowBlur paints with the clipped drawImage. draw_image ignores
+		# shadow, so fill the same round rect first (transparent body, glow only).
 		ctx.shadow_color("rgba(255,120,190,0.5)")
 		ctx.shadow_blur(24)
+		ctx.fill_style("rgba(0,0,0,0)")
+		ctx.begin_path()
+		ctx.round_rect(bx, byy, bw, bh, 14)
+		ctx.fill()
+		ctx.shadow_blur(0)
 		ctx.begin_path()
 		ctx.round_rect(bx, byy, bw, bh, 14)
 		ctx.clip()
@@ -97,30 +108,34 @@ func drawStageClear(info: Dictionary) -> void:
 		ctx.fill_text("STAGE CLEAR", W / 2.0, 110)
 		ctx.restore()
 	var yb := byy + bh + 16.0
-	# HTML leek-spin celebration GIF (native #leek overlay → canvas frames)
-	# Soft pink plate under leek so it reads like HTML's rounded celebration tile
+	# HTML #leek gif overlay. Canvas draws the same box: radius 10, pink border, glow.
 	var leek = AssetBank.get_tex("leek") if AssetBank else null
 	if leek:
 		var lh := 100.0
 		var lw := roundf(lh * float(leek.get_width()) / maxf(1.0, float(leek.get_height())))
 		var lx := W / 2.0 - lw / 2.0
-		# Subtle pink plate (HTML gif sits on a soft rounded surface in practice)
-		ctx.fill_style("rgba(255,180,210,0.18)")
-		ctx.begin_path()
-		ctx.arc(W / 2.0, yb + lh * 0.5, maxf(lw, lh) * 0.62, 0, TAU)
-		ctx.fill()
+		# HTML #leek: object box, radius 10, 2px #ff9ecb, glow. No pale disc behind it.
+		# Global CSS is border-box: the 2px #ff9ecb border is the outer edge of
+		# the lw×lh box, and object-fit:cover fills the content box inside it.
+		var inset := 2.0
 		ctx.save()
 		ctx.shadow_color("rgba(255,150,200,0.55)")
 		ctx.shadow_blur(18)
+		ctx.fill_style("rgba(0,0,0,0)")
 		ctx.begin_path()
-		# Clip via rect (round_rect clip can fail triangulation)
-		ctx.rect(lx, yb, lw, lh)
+		ctx.round_rect(lx, yb, lw, lh, 10)
+		ctx.fill()
+		ctx.shadow_blur(0)
+		ctx.begin_path()
+		ctx.round_rect(lx + inset, yb + inset, lw - inset * 2.0, lh - inset * 2.0, 8)
 		ctx.clip()
-		ctx.draw_image(leek, lx, yb, lw, lh)
+		ctx.draw_image(leek, lx + inset, yb + inset, lw - inset * 2.0, lh - inset * 2.0)
 		ctx.restore()
 		ctx.stroke_style("#ff9ecb")
 		ctx.line_width(2)
-		ctx.stroke_rect(lx, yb, lw, lh)
+		ctx.begin_path()
+		ctx.round_rect(lx + 1.0, yb + 1.0, lw - 2.0, lh - 2.0, 9)
+		ctx.stroke()
 		yb += lh + 36.0
 	else:
 		yb += 8.0
@@ -158,11 +173,12 @@ func drawStageClear(info: Dictionary) -> void:
 				], W / 2.0, yb)
 				yb += 16
 				shown += 1
-	# HTML 🎒 EDIT ARSENAL button
+	# HTML 🎒 EDIT ARSENAL button (scArsenalBtn)
 	var aw := 224.0
 	var ah := 30.0
 	var ax := W / 2.0 - aw / 2.0
 	var ay := H - 86.0
+	sc_arsenal_btn = {"x": ax, "y": ay, "w": aw, "h": ah}
 	ctx.fill_style("rgba(20,40,58,0.85)")
 	ctx.begin_path()
 	ctx.round_rect(ax, ay, aw, ah, 8)
@@ -174,11 +190,12 @@ func drawStageClear(info: Dictionary) -> void:
 	ctx.font("bold 13px Trebuchet MS")
 	ctx.fill_text("🎒 EDIT ARSENAL", W / 2.0, ay + 20)
 	# HTML action buttons: MAIN MENU (left) + NEXT STAGE (right)
-	_draw_sc_menu_btn(W / 2.0 - 90.0, H - 50.0)
+	sc_menu_btn = _draw_sc_menu_btn(W / 2.0 - 90.0, H - 50.0)
 	var nw := 150.0
 	var nh := 28.0
 	var nx := W / 2.0 + 90.0 - nw / 2.0
 	var ny := H - 50.0
+	sc_next_btn = {"x": nx, "y": ny, "w": nw, "h": nh}
 	ctx.fill_style("rgba(40,20,16,0.85)")
 	ctx.begin_path()
 	ctx.round_rect(nx, ny, nw, nh, 8)
@@ -191,7 +208,7 @@ func drawStageClear(info: Dictionary) -> void:
 	ctx.fill_text("NEXT STAGE ▶  [" + MenuHelpers.kb("shoot") + "]", W / 2.0 + 90.0, ny + 19)
 	ctx.text_align("left")
 
-func _draw_sc_menu_btn(cx: float, y: float) -> void:
+func _draw_sc_menu_btn(cx: float, y: float) -> Dictionary:
 	## HTML drawMenuBtn used on stage-clear
 	var w := 150.0
 	var h := 28.0
@@ -207,122 +224,21 @@ func _draw_sc_menu_btn(cx: float, y: float) -> void:
 	ctx.font("bold 13px Trebuchet MS")
 	ctx.text_align("center")
 	ctx.fill_text("⌂ MAIN MENU  [M]", cx, y + 19)
+	return {"x": x, "y": y, "w": w, "h": h}
 
 func drawClearGate(portal, shop, msg_t: float) -> void:
 	## HTML drawClearGate — portal vortex + shop hut + near interact prompts
-	if portal == null:
-		return
 	var t := float(tick)
-	var px := float(portal.get("x", 0))
-	var py := float(portal.get("y", 0))
-	var stage: Dictionary = DataRegistry.get_stage(GameState.stage_index)
-	var bc := str(stage.get("accent", "#9a6cff"))
 	var player := _player_node()
-	var near_p := false
-	if player and is_instance_valid(player):
-		near_p = player.global_position.distance_to(Vector2(px, py)) < 44.0
-	ctx.save()
-	ctx.translate(px, py)
-	# aura
-	ctx.fill_style(_hex_a(bc, 0.45))
-	ctx.begin_path()
-	ctx.ellipse(0, 2, 66, 58, 0, 0, TAU)
-	ctx.fill()
-	# tendrils
-	ctx.stroke_style(_hex_a("#05030a", 0.65))
-	ctx.line_width(3)
-	ctx.line_cap("round")
-	for a in range(7):
-		var an := float(a) / 7.0 * TAU + t * 0.004
-		ctx.begin_path()
-		ctx.move_to(cos(an) * 20, sin(an) * 17)
-		ctx.quadratic_curve_to(cos(an + 0.2) * 40, sin(an + 0.2) * 34, cos(an + 0.4) * 56, sin(an + 0.4) * 48)
-		ctx.stroke()
-	# vortex rings
-	ctx.global_composite_operation("lighter")
-	for a2 in range(5):
-		ctx.stroke_style(_hex_a(bc, 0.55))
-		ctx.line_width(2.6)
-		ctx.begin_path()
-		var first := true
-		var s := 0.0
-		while s <= 1.0:
-			var rr := s * 38.0
-			var an2 := t * 0.055 + float(a2) * 1.25 + s * 4.0
-			var x := cos(an2) * rr
-			var y := sin(an2) * rr * 0.85
-			if first:
-				ctx.move_to(x, y)
-				first = false
-			else:
-				ctx.line_to(x, y)
-			s += 0.045
-		ctx.stroke()
-	ctx.global_composite_operation("source-over")
-	# core
-	ctx.fill_style(_hex_a("#0a0612", 0.9))
-	ctx.begin_path()
-	ctx.ellipse(0, 0, 18, 15, 0, 0, TAU)
-	ctx.fill()
-	ctx.stroke_style(_hex_a(bc, 0.9))
-	ctx.line_width(2)
-	ctx.stroke()
-	ctx.restore()
-	# labels (HTML)
-	ctx.text_align("center")
-	ctx.fill_style("#ffe08a")
-	ctx.font("bold 12px monospace")
-	var next_s: Dictionary = DataRegistry.get_stage(GameState.stage_index + 1)
-	var next_name := str(next_s.get("name", "NEXT"))
-	ctx.fill_text("▸ PORTAL — " + next_name, px, py - 70)
-	if near_p:
-		ctx.fill_style("#fff" if (int(floor(t / 16.0)) % 2) != 0 else bc)
-		ctx.font("bold 12px monospace")
-		ctx.fill_text("[%s] ENTER PORTAL" % MenuHelpers.kb("interact"), px, py + 48)
-	# shop hut (HTML simplified hut + label)
-	if shop != null:
-		var sx := float(shop.get("x", 0))
-		var sy := float(shop.get("y", 0))
-		var near_s := false
-		if player and is_instance_valid(player):
-			near_s = player.global_position.distance_to(Vector2(sx, sy)) < 40.0
-		ctx.save()
-		ctx.translate(sx, sy)
-		ctx.fill_style("rgba(255,180,90,0.42)")
-		ctx.begin_path()
-		ctx.arc(0, -4, 40, 0, TAU)
-		ctx.fill()
-		ctx.fill_style("#3a2416")
-		ctx.fill_rect(-21, -27, 42, 37)
-		ctx.fill_style("#2a1810")
-		ctx.fill_rect(-21, -27, 42, 8)
-		ctx.fill_style("#1c0f06")
-		ctx.fill_rect(-10, -12, 20, 22)
-		# red roof scallops
-		ctx.fill_style("#c0392b")
-		var i := -21.0
-		while i < 20.0:
-			ctx.begin_path()
-			ctx.move_to(i, -27)
-			ctx.line_to(i + 3.5, -33)
-			ctx.line_to(i + 7, -27)
-			ctx.close_path()
-			ctx.fill()
-			i += 7.0
-		ctx.restore()
-		ctx.fill_style("#ffd27a")
-		ctx.font("bold 10px monospace")
-		ctx.fill_text("SHOP", sx, sy - 38)
-		if near_s:
-			ctx.fill_style("#fff" if (int(floor(t / 16.0)) % 2) != 0 else "#ffd27a")
-			ctx.font("bold 11px monospace")
-			ctx.fill_text("[%s] ENTER" % MenuHelpers.kb("interact"), sx, sy + 30)
-	# top banner while clearMsgT>0 (HTML)
+	if portal != null:
+		_paint_clear_portal(portal, player, t)
+	_paint_clear_hut(shop, player, t)
 	if msg_t > 0.0:
 		var pf: Rect2 = Config.playfield()
 		var mcx := pf.position.x + pf.size.x * 0.5
 		ctx.save()
 		ctx.global_alpha(minf(1.0, msg_t / 40.0))
+		ctx.text_align("center")
 		ctx.fill_style("#ffe08a")
 		ctx.font("900 18px Trebuchet MS")
 		ctx.fill_text("★ STAGE CLEAR ★", mcx, pf.position.y + 22)
@@ -338,6 +254,198 @@ func drawClearGate(portal, shop, msg_t: float) -> void:
 	ctx.global_alpha(1.0)
 	ctx.text_align("left")
 
+func _paint_clear_portal(portal, player, t: float) -> void:
+	var px := float(portal.get("x", 0))
+	var py := float(portal.get("y", 0))
+	var stage: Dictionary = DataRegistry.get_stage(GameState.stage_index)
+	var bc := str(stage.get("accent", "#9a6cff"))
+	var near_p := false
+	if player and is_instance_valid(player):
+		near_p = player.global_position.distance_to(Vector2(px, py)) < 44.0
+	var pulse := 0.5 + 0.5 * sin(t * 0.09)
+	ctx.save()
+	ctx.translate(px, py)
+	# HTML radial pool. Painter's order (not AddLayer) so the void core covers the spiral.
+	if ctx.has_method("create_radial_gradient"):
+		var og = ctx.create_radial_gradient(0, 0, 6, 0, 0, 66)
+		og.add_color_stop(0, _hex_a(bc, 0.55))
+		og.add_color_stop(0.45, _hex_a(bc, 0.18))
+		og.add_color_stop(1, _hex_a(bc, 0))
+		ctx.fill_style(og)
+	else:
+		ctx.fill_style(_hex_a(bc, 0.45))
+	ctx.begin_path()
+	ctx.ellipse(0, 2, 66, 58, 0, 0, TAU)
+	ctx.fill()
+	ctx.stroke_style(_hex_a("#05030a", 0.65))
+	ctx.line_width(3)
+	ctx.line_cap("round")
+	for a in range(7):
+		var an := float(a) / 7.0 * TAU + t * 0.004
+		ctx.begin_path()
+		ctx.move_to(cos(an) * 20, sin(an) * 17)
+		ctx.quadratic_curve_to(cos(an + 0.2) * 40, sin(an + 0.2) * 34, cos(an + 0.4) * 56, sin(an + 0.4) * 48)
+		ctx.stroke()
+	for a2 in range(5):
+		ctx.stroke_style(_hex_a(bc, 0.55))
+		ctx.line_width(2.6)
+		ctx.begin_path()
+		var first := true
+		var s := 0.0
+		while s <= 1.0:
+			var rr := s * 38.0
+			var an2 := t * 0.055 + float(a2) * 1.257 + s * 8.5
+			var x := cos(an2) * rr
+			var y := sin(an2) * rr * 0.85
+			if first:
+				ctx.move_to(x, y)
+				first = false
+			else:
+				ctx.line_to(x, y)
+			s += 0.045
+		ctx.stroke()
+	ctx.stroke_style(_hex_a(bc, 0.5 + 0.4 * pulse))
+	ctx.line_width(1.6)
+	for a3 in range(4):
+		var ang3 := t * 0.02 + float(a3) * 1.57
+		var rad3 := 2.0
+		ctx.begin_path()
+		ctx.move_to(0, 0)
+		for k in range(5):
+			rad3 += 7.0
+			ang3 += sin(t * 0.11 + float(a3) * 2.0 + float(k)) * 1.0
+			ctx.line_to(cos(ang3) * rad3, sin(ang3) * rad3 * 0.85)
+		ctx.stroke()
+	ctx.stroke_style(_hex_a(bc, 0.9))
+	ctx.line_width(2.4 + pulse * 2.0)
+	ctx.begin_path()
+	ctx.ellipse(0, 0, 26, 22, 0, 0, TAU)
+	ctx.stroke()
+	if ctx.has_method("create_radial_gradient"):
+		var vg = ctx.create_radial_gradient(0, 0, 1, 0, 0, 24)
+		vg.add_color_stop(0, "#000")
+		vg.add_color_stop(0.62, "#080512")
+		vg.add_color_stop(1, _hex_a(bc, 0.6))
+		ctx.fill_style(vg)
+	else:
+		ctx.fill_style("#080512")
+	ctx.begin_path()
+	ctx.ellipse(0, 0, 24, 20, 0, 0, TAU)
+	ctx.fill()
+	ctx.stroke_style(_hex_a(bc, 0.5))
+	ctx.line_width(1.4)
+	ctx.begin_path()
+	var first_in := true
+	var s2 := 0.0
+	while s2 <= 1.0:
+		var rr2 := s2 * 20.0
+		var an_in := -t * 0.09 + s2 * 10.0
+		var xi := cos(an_in) * rr2
+		var yi := sin(an_in) * rr2 * 0.85
+		if first_in:
+			ctx.move_to(xi, yi)
+			first_in = false
+		else:
+			ctx.line_to(xi, yi)
+		s2 += 0.05
+	ctx.stroke()
+	ctx.fill_style(_hex_a(bc, 0.85))
+	for i in range(6):
+		var ph := fmod(t * 0.9 + float(i) * 40.0, 120.0)
+		var yy := 20.0 - ph * 0.5
+		var xx := sin(t * 0.03 + float(i) * 1.7) * 18.0 * (1.0 - ph / 120.0)
+		ctx.global_alpha(maxf(0.0, 1.0 - ph / 120.0) * 0.9)
+		ctx.begin_path()
+		ctx.arc(xx, yy, 1.6, 0, TAU)
+		ctx.fill()
+	ctx.global_alpha(1.0)
+	ctx.restore()
+	# labels — HTML: ▼ BEYOND: STAGE + boss title quote
+	ctx.text_align("center")
+	var next_s: Dictionary = DataRegistry.get_stage(GameState.stage_index + 1)
+	var next_name := str(next_s.get("name", "???")).to_upper()
+	ctx.fill_style(_hex_a(bc, 0.95))
+	ctx.font("bold 10px monospace")
+	ctx.fill_text("▼ BEYOND: " + next_name, px, py - 46)
+	var nb: Dictionary = next_s.get("boss", {}) if next_s.get("boss") is Dictionary else {}
+	var nb_title := str(nb.get("title", ""))
+	if nb_title != "":
+		ctx.fill_style("rgba(255,255,255,0.5)")
+		ctx.font("9px Trebuchet MS")
+		ctx.fill_text("“%s” awaits" % nb_title, px, py - 34)
+	if near_p:
+		ctx.fill_style("#fff" if (int(floor(t / 16.0)) % 2) != 0 else bc)
+		ctx.font("bold 12px monospace")
+		ctx.fill_text("[%s] ENTER PORTAL" % MenuHelpers.kb("interact"), px, py + 48)
+	ctx.text_align("left")
+
+func _paint_clear_hut(shop, player, t: float) -> void:
+	if shop == null:
+		return
+	var sx := float(shop.get("x", 0))
+	var sy := float(shop.get("y", 0))
+	var near_s := false
+	if player and is_instance_valid(player):
+		near_s = player.global_position.distance_to(Vector2(sx, sy)) < 40.0
+	ctx.save()
+	ctx.translate(sx, sy)
+	if ctx.has_method("create_radial_gradient"):
+		var hg = ctx.create_radial_gradient(0, -4, 2, 0, -4, 40)
+		hg.add_color_stop(0, "rgba(255,180,90,0.42)")
+		hg.add_color_stop(1, "rgba(255,180,90,0)")
+		ctx.fill_style(hg)
+	else:
+		ctx.fill_style("rgba(255,180,90,0.42)")
+	ctx.begin_path()
+	ctx.arc(0, -4, 40, 0, TAU)
+	ctx.fill()
+	ctx.fill_style("#3a2416")
+	ctx.begin_path()
+	ctx.round_rect(-21, -27, 42, 37, 4)
+	ctx.fill()
+	ctx.fill_style("#2a1810")
+	ctx.begin_path()
+	ctx.round_rect(-21, -27, 42, 8, 3)
+	ctx.fill()
+	ctx.fill_style("#1c0f06")
+	ctx.begin_path()
+	ctx.round_rect(-10, -12, 20, 22, 3)
+	ctx.fill()
+	ctx.fill_style("#c0392b")
+	var i := -21.0
+	while i < 20.0:
+		ctx.begin_path()
+		ctx.move_to(i, -27)
+		ctx.line_to(i + 3.5, -33)
+		ctx.line_to(i + 7, -27)
+		ctx.close_path()
+		ctx.fill()
+		i += 7.0
+	# Color emoji does not draw here (same Godot limit as the settings bear).
+	# A small pot sits on the roof where HTML paints 🍯.
+	ctx.fill_style("#e8891a")
+	ctx.begin_path()
+	ctx.ellipse(0, -34.0, 5.2, 4.4, 0, 0, TAU)
+	ctx.fill()
+	ctx.fill_style("#ffd56a")
+	ctx.begin_path()
+	ctx.ellipse(-1.3, -35.2, 2.0, 1.5, 0, 0, TAU)
+	ctx.fill()
+	ctx.fill_style("#c96a10")
+	ctx.begin_path()
+	ctx.ellipse(0, -37.6, 3.4, 1.2, 0, 0, TAU)
+	ctx.fill()
+	ctx.restore()
+	ctx.fill_style("#ffd27a")
+	ctx.font("bold 10px monospace")
+	ctx.text_align("center")
+	ctx.fill_text("SHOP", sx, sy - 38)
+	if near_s:
+		ctx.fill_style("#fff" if (int(floor(t / 16.0)) % 2) != 0 else "#ffd27a")
+		ctx.font("bold 11px monospace")
+		ctx.fill_text("[%s] ENTER" % MenuHelpers.kb("interact"), sx, sy + 30)
+	ctx.text_align("left")
+
 func _player_node() -> Node2D:
 	var tree := Engine.get_main_loop() as SceneTree
 	if tree == null:
@@ -347,10 +455,11 @@ func _player_node() -> Node2D:
 func drawShop(tab: String, sel: int, msg: String, msg_t: float) -> void:
 	## HTML drawShop (grid + tabs + heads + badger)
 	shop_btns = []
-	ctx.fill_style("#2a1c12")
-	ctx.fill_rect(0, 0, W, H * 0.55)
-	ctx.fill_style("#150d07")
-	ctx.fill_rect(0, H * 0.45, W, H * 0.55)
+	var shop_bg = ctx.create_linear_gradient(0, 0, 0, H)
+	shop_bg.add_color_stop(0, "#2a1c12")
+	shop_bg.add_color_stop(1, "#150d07")
+	ctx.fill_style(shop_bg)
+	ctx.fill_rect(0, 0, W, H)
 	ctx.text_align("center")
 	ctx.save()
 	ctx.shadow_color("#ffd27a")
@@ -405,7 +514,10 @@ func drawShop(tab: String, sel: int, msg: String, msg_t: float) -> void:
 	var tW := (W - 2.0 * gx - float(cols - 1) * gap) / float(cols)
 	var gy := 80.0
 	var rg := 9.0
-	var tH := 78.0 if tab != "i" else 104.0
+	var rows := maxi(1, int(ceil(float(list.size()) / float(cols))))
+	var grid_bot := H - 206.0
+	var t_want := 104.0 if tab == "i" else 78.0
+	var tH := minf(t_want, floor((grid_bot - gy - float(rows - 1) * rg) / float(rows)))
 	var heads := int(ProgressStore.progress.get("heads", 0))
 	for i in range(list.size()):
 		var it: Dictionary = list[i]
@@ -422,19 +534,27 @@ func drawShop(tab: String, sel: int, msg: String, msg_t: float) -> void:
 		ctx.begin_path()
 		ctx.round_rect(cx, cy, tW, tH, 9)
 		ctx.fill()
-		ctx.stroke_style("#ffd27a" if is_sel else "rgba(255,255,255,0.14)")
+		var item_col := str(it.get("col", ""))
+		ctx.stroke_style("#ffd27a" if is_sel else (_hex_a(item_col, 0.4) if item_col != "" else "rgba(255,255,255,0.14)"))
 		ctx.line_width(2.2 if is_sel else 1.1)
 		ctx.stroke()
-		ctx.fill_style("#fff")
-		ctx.font("20px serif")
+		# HTML shop: consumables with a draw() (Galaxy Gas jar) replace the emoji.
 		ctx.text_align("left")
-		ctx.fill_text(str(it.get("icon", "•")), cx + 9, cy + 24)
+		if str(it.get("key")) == "galaxygas":
+			ctx.save()
+			ctx.translate(cx + 18.0, cy + 15.0)
+			MenuHelpers.draw_galaxy_jar(ctx, 19.0)
+			ctx.restore()
+		else:
+			ctx.fill_style("#fff")
+			ctx.font("20px serif")
+			ctx.fill_text(str(it.get("icon", "•")), cx + 9, cy + 24)
 		ctx.fill_style("#ffe08a" if is_sel else "#e6d8f0")
-		ctx.font("bold 11px Trebuchet MS")
+		ctx.font("bold 11.5px Trebuchet MS")
 		ctx.fill_text(str(it.get("name", "")).substr(0, 18), cx + 36, cy + 17)
 		ctx.fill_style("#b8a8c8")
 		ctx.font("8.5px monospace")
-		MenuHelpers.wrap_text(ctx, str(it.get("desc", "")), cx + 10, cy + 33, tW - 16, 9, 3)
+		MenuHelpers.wrap_text(ctx, str(it.get("desc", "")), cx + 10, cy + 33, tW - 16, 9, 24)
 		ctx.text_align("right")
 		if str(it.get("kind")) == "consumable":
 			ctx.fill_style("#9fe0a4")
@@ -451,6 +571,10 @@ func drawShop(tab: String, sel: int, msg: String, msg_t: float) -> void:
 			ctx.fill_style("#bff0a0" if afford else "#ff9a9a")
 			ctx.font("bold 11px monospace")
 			ctx.fill_text("💀 %d" % cost, cx + tW - 9, cy + tH - 7)
+		else:
+			ctx.fill_style("#9a8ba2")
+			ctx.font("bold 8.5px monospace")
+			ctx.fill_text("🏅 EMBLEM", cx + tW - 9, cy + tH - 7)
 		ctx.global_alpha(1.0)
 		shop_btns.append({"x": cx, "y": cy, "w": tW, "h": tH, "i": i})
 	# HTML bottom: Honey Badger portrait + boss-style dialogue bar
@@ -485,12 +609,33 @@ func drawShop(tab: String, sel: int, msg: String, msg_t: float) -> void:
 	ctx.fill_style("#c8a878")
 	ctx.font("italic 12px Trebuchet MS")
 	ctx.fill_text("Reality-Bending Merchant", dx + 18, dy + 40)
+	# HTML HONEY_LINES — rotating in-character patter (floor(t/220) % length)
 	var lines := [
-		"Heads only. No refunds. No regrets. Mostly.",
-		"You break it, you bought it.",
+		"Buy something. Don’t care.",
+		"Wares may bend reality. Not my problem.",
+		"Heads for gear. No refunds, no whining.",
+		"Honey Badger don’t haggle.",
+		"That galaxy in a jar? Yours, for enough heads.",
+		"Touch the merchandise, lose a finger. Kidding. Maybe.",
+		"You bag the Mumus, I bank the heads. Fair’s fair.",
+		"Reality’s on sale today. So am I. Sort of.",
+		"Pick something or leave. Either way — whatever.",
+		"Best prices in the multiverse. Also the only ones.",
+		"No warranties. Just vibes and consequences.",
+		"More heads, more toys. Even a bear can do that math.",
+		"Careful with the black hole. Last kid’s still falling.",
+		"It’s not stealing if you pay. So pay.",
+		"I’ve seen every timeline. You still lose in most.",
+		"That’ll be some heads. Or your soul. Heads is easier.",
+		"Restocking’s a pain across dimensions. Buy in bulk.",
+		"You break it, you bought it. You bought it, you break it. Same thing here.",
+		"Bobo says hi. Or he will. Time’s weird in here.",
+		"Everything’s ethically sourced. From a version of me that cared.",
+		"Loitering costs extra. Buying costs heads. Choose.",
 		"A honey badger fears nothing. Except a slow day. Buy.",
 		"Warranty void where reality is.",
 		"Discounts? For you? …No.",
+		"I don’t upsell. I just stand here menacingly near the good stuff.",
 		"Come back richer. Or don’t come back.",
 	]
 	var line_i := int(floorf(float(tick) / 220.0)) % lines.size()
@@ -526,7 +671,8 @@ func drawShop(tab: String, sel: int, msg: String, msg_t: float) -> void:
 	ctx.fill_style("#fff" if (int(floorf(float(tick) / 26.0)) % 2) != 0 else "#9a7c96")
 	ctx.font("bold 12px monospace")
 	ctx.text_align("center")
-	ctx.fill_text("◀▶ browse  ·  [%s] switch tab  ·  [%s] buy  ·  [%s] LEAVE" % [
+	# HTML drawShop always prints this label (leaveShop itself returns to the field).
+	ctx.fill_text("◀▶ browse  ·  [%s] switch tab  ·  [%s] buy  ·  [%s] LEAVE → stage clear" % [
 		MenuHelpers.kb("swap"), MenuHelpers.kb("shoot"), MenuHelpers.kb("interact"),
 	], W * 0.63, H - 32)
 	ctx.text_align("left")
@@ -628,13 +774,17 @@ func drawDialog(d: Dictionary) -> void:
 	var y := pf.position.y + pf.size.y - 8.0 - h
 	# Presentation-only panel (godot-master: UI never owns dialog state — StageFlow does)
 	ctx.fill_style(cfg.bg)
-	ctx.fill_rect(x, y, w, h)  # solid rect (round_rect fill flaky under some clips)
+	ctx.begin_path()
+	ctx.round_rect(x, y, w, h, 8)
+	ctx.fill()
 	ctx.stroke_style(cfg.stroke)
 	ctx.line_width(2)
 	if cfg.glow != null:
 		ctx.shadow_color(str(cfg.glow))
 		ctx.shadow_blur(14)
-	ctx.stroke_rect(x, y, w, h)
+	ctx.begin_path()
+	ctx.round_rect(x, y, w, h, 8)
+	ctx.stroke()
 	# CRITICAL: clear shadow so subsequent HUD strokes aren't neon-tinted (CanvasCompat leak fix)
 	ctx.shadow_blur(0)
 	if ctx.has_method("shadow_color"):
@@ -642,13 +792,16 @@ func drawDialog(d: Dictionary) -> void:
 	# HTML drawPortraitBust + manageGifOverlays talk gif for Bobina lines
 	if ported:
 		ported.drawPortraitBust(x + 40.0, y + h / 2.0, 58.0, str(cfg.portrait), str(cfg.pcol))
+	# HTML #talk stays in the short slot (PF.y+PF.h-52) even when the box grows.
 	if who == 1 and AssetBank and AssetBank.ok("talk"):
 		var talk_tex = AssetBank.get_tex("talk")
+		var talk_cx := x + 40.0
+		var talk_cy := pf.position.y + pf.size.y - 52.0
 		ctx.save()
 		ctx.begin_path()
-		ctx.arc(x + 40.0, y + h / 2.0, 29.0, 0, TAU)
+		ctx.arc(talk_cx, talk_cy, 28.0, 0, TAU)
 		ctx.clip()
-		ctx.draw_image(talk_tex, x + 40.0 - 28.0, y + h / 2.0 - 28.0, 56.0, 56.0)
+		ctx.draw_image(talk_tex, talk_cx - 28.0, talk_cy - 28.0, 56.0, 56.0)
 		ctx.restore()
 	ctx.text_align("left")
 	ctx.fill_style(cfg.ncol)

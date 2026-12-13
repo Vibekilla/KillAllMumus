@@ -19,7 +19,24 @@ var bobina_cache: Node = null
 var stage_bg_cache: Node = null
 var tick: int = 0
 var _bullet_pool: Node = null
+var _player_node: Node = null
 var _last_tick: int = -1
+var _add_front: Node2D = null
+var _add_back: Node2D = null
+var _cover: Node2D = null
+var _bob_host: Node2D = null
+var _bob_pending: bool = false
+var _bob_st: Dictionary = {}
+var _bob_mode: String = ""
+var _bob_pose: int = 0
+var _bob_expr = null
+var _bob_face: float = 0.0
+var _bob_xform: Transform2D = Transform2D.IDENTITY
+var _bob_clip: Dictionary = {}
+## Adaptive visual cadence: 1 = every sim tick, 2 = 30 Hz, 3 = 20 Hz (sim stays 60 Hz)
+var _play_stride: int = 2
+var _fps_adapt_cd: int = 0
+var last_draw_usec: int = 0
 
 func _ready() -> void:
 	z_index = 0
@@ -28,6 +45,26 @@ func _ready() -> void:
 	add_to_group("world_draw")
 	ctx = load("res://scripts/render/CanvasCompat.gd").new()
 	ctx.bind(self)
+	# z: world (0) < AddBack (1) < BobinaPass (2) < AddLayer (3) < CoverPass (4).
+	# HTML draws the soap bubble, then source-over Bobina. Melee weapon is source-over
+	# after its lighter crescent, so it needs a layer above AddLayer.
+	_add_back = _make_add_layer("AddBack", 1)
+	_bob_host = Node2D.new()
+	_bob_host.name = "BobinaPass"
+	_bob_host.z_as_relative = true
+	_bob_host.z_index = 2
+	_bob_host.set_script(load("res://scripts/html_parity/BobinaPass.gd"))
+	add_child(_bob_host)
+	_add_front = _make_add_layer("AddLayer", 3)
+	_cover = Node2D.new()
+	_cover.name = "CoverPass"
+	_cover.z_as_relative = true
+	_cover.z_index = 4
+	add_child(_cover)
+	ctx.add_back = _add_back
+	ctx.add_front = _add_front
+	ctx.add_target = _add_front
+	ctx.cover_item = _cover
 	ported = load("res://scripts/render/PortedDraw.gd").new()
 	ported.setup(ctx)
 	hud = load("res://scripts/ui/menu/draw_hud.gd").new()
@@ -48,20 +85,37 @@ func _ready() -> void:
 		stage_bg_cache = load("res://scripts/render/StageBgDrawCache.gd").new()
 		stage_bg_cache.name = "StageBgDrawCache"
 		add_child(stage_bg_cache)
+	_play_stride = 1  # HTML draw() ~60 Hz; _process eases off only if FPS tanks
 	call_deferred("_bind_pool")
 
 func _bind_pool() -> void:
 	var main := get_parent()
 	if main:
 		_bullet_pool = main.get_node_or_null("BulletPool")
+	_player_node = get_tree().get_first_node_in_group("player") if get_tree() else null
 
 func _process(_d: float) -> void:
 	## Redraw gated on sim_frame (fixed 60 Hz source), not display rate.
+	## PLAY defaults to HTML ~60 Hz visual; eases to 30/20 only if wall FPS tanks.
+	## CanvasCompat full-field pass is the main bottleneck on software GL / heavy web builds.
 	var nt := int(SimClock.sim_frame) if SimClock else tick + 1
 	if nt == _last_tick:
 		return
-	# Phase 1.3: non-combat field states need less than 60 Hz
-	if GameState.state in [GameState.State.SHOP, GameState.State.STAGE_CLEAR, GameState.State.INTRO]:
+	if GameState.state == GameState.State.PLAY:
+		_fps_adapt_cd -= 1
+		if _fps_adapt_cd <= 0:
+			_fps_adapt_cd = 30
+			var fps := Engine.get_frames_per_second()
+			# HTML is ~60 Hz. Drop cadence only when the machine cannot hold it.
+			if fps >= 52.0:
+				_play_stride = 1
+			elif fps >= 28.0:
+				_play_stride = 2
+			else:
+				_play_stride = 3
+		if (nt % maxi(1, _play_stride)) != 0:
+			return
+	elif GameState.state in [GameState.State.SHOP, GameState.State.STAGE_CLEAR, GameState.State.INTRO]:
 		if (nt % 3) != 0:
 			return
 	elif GameState.state == GameState.State.PAUSED:
@@ -72,6 +126,30 @@ func _process(_d: float) -> void:
 	tick = nt
 	if _is_playish():
 		queue_redraw()
+	elif ctx:
+		for t in [ctx.add_front, ctx.add_back, ctx.add_target, ctx.cover_item]:
+			if t != null and is_instance_valid(t):
+				RenderingServer.canvas_item_clear(t.get_canvas_item())
+		if _bob_host:
+			RenderingServer.canvas_item_clear(_bob_host.get_canvas_item())
+
+func _make_add_layer(layer_name: String, z: int) -> Node2D:
+	var n := Node2D.new()
+	n.name = layer_name
+	var mat := CanvasItemMaterial.new()
+	mat.blend_mode = CanvasItemMaterial.BLEND_MODE_ADD
+	n.material = mat
+	n.z_as_relative = true
+	n.z_index = z
+	add_child(n)
+	return n
+
+func _player() -> Node:
+	if is_instance_valid(_player_node):
+		return _player_node
+	var tree := get_tree()
+	_player_node = tree.get_first_node_in_group("player") if tree else null
+	return _player_node
 
 func _is_playish() -> bool:
 	return GameState.state in [
@@ -90,19 +168,12 @@ func _in_pf(x: float, y: float, margin: float = 24.0) -> bool:
 	)
 
 func _draw_stage_bg_cached_or_live(pf: Rect2) -> void:
-	## Phase 1.3: blit PF-sized StageBg bake; live drawer until first tex lands.
-	# Boss fights: always live-draw so HSL-correct StageBgFx + dual_freeze soft path apply
-	# (stale cache can hold pre-fix neon mandalas and wipe out ambience parity)
-	var boss_live := false
-	for b in get_tree().get_nodes_in_group("bosses"):
-		if is_instance_valid(b) and not bool(b.get("dead")):
-			boss_live = true
-			break
-	if not boss_live and stage_bg_cache != null and stage_bg_cache.has_method("get_texture"):
+	## HTML always draws full StageBgFx. We blit a pre-baked PF texture (same drawer
+	## content). Cold miss → solid only until first bake finishes (prewarm on stage load).
+	if stage_bg_cache != null and stage_bg_cache.has_method("get_texture"):
 		var tex: Texture2D = stage_bg_cache.get_texture(tick)
 		if tex != null and ctx.has_method("draw_image"):
 			ctx.draw_image(tex, pf.position.x, pf.position.y, pf.size.x, pf.size.y)
-			# Soft PF border (draw_hud.drawStageBg also strokes this)
 			ctx.stroke_style("rgba(255,120,190,0.35)")
 			ctx.line_width(2)
 			ctx.begin_path()
@@ -112,15 +183,50 @@ func _draw_stage_bg_cached_or_live(pf: Rect2) -> void:
 				ctx.rect(pf.position.x, pf.position.y, pf.size.x, pf.size.y)
 			ctx.stroke()
 			return
-	if hud.has_method("drawStageBg"):
-		hud.drawStageBg()
+	_draw_stage_bg_solid(pf)
+
+func _draw_stage_bg_solid(pf: Rect2) -> void:
+	var s := int(GameState.stage_index) if GameState else 0
+	var top := Color(0.043, 0.141, 0.071)
+	var bot := Color(0.098, 0.247, 0.122)
+	match s:
+		1:
+			top = Color(0.043, 0.102, 0.188); bot = Color(0.110, 0.247, 0.376)
+		2:
+			top = Color(0.051, 0.125, 0.051); bot = Color(0.122, 0.314, 0.110)
+		3:
+			top = Color(0.082, 0.031, 0.149); bot = Color(0.173, 0.086, 0.282)
+		4:
+			top = Color(0.141, 0.094, 0.031); bot = Color(0.247, 0.173, 0.051)
+		5:
+			top = Color(0.039, 0.039, 0.118); bot = Color(0.106, 0.090, 0.275)
+		6:
+			top = Color(0.141, 0.031, 0.071); bot = Color(0.306, 0.063, 0.098)
+	# Native rects — skip CanvasCompat gradient banding cost on cold frames
+	draw_rect(Rect2(pf.position, Vector2(pf.size.x, pf.size.y * 0.55)), top, true)
+	draw_rect(Rect2(Vector2(pf.position.x, pf.position.y + pf.size.y * 0.45), Vector2(pf.size.x, pf.size.y * 0.55)), bot, true)
+	ctx.stroke_style("rgba(255,120,190,0.35)")
+	ctx.line_width(2)
+	ctx.begin_path()
+	if ctx.has_method("round_rect"):
+		ctx.round_rect(pf.position.x, pf.position.y, pf.size.x, pf.size.y, 4)
+	else:
+		ctx.rect(pf.position.x, pf.position.y, pf.size.x, pf.size.y)
+	ctx.stroke()
 
 func _draw() -> void:
 	if ctx == null or ported == null:
 		return
 	if not _is_playish():
 		return
+	var _t0 := Time.get_ticks_usec()
 	ctx.begin_frame()
+	_bob_pending = false
+	if _bob_host:
+		_bob_host.queue_redraw()
+	var plock := _player()
+	if plock and plock.has_meta("dual_lock_tick"):
+		tick = int(plock.get_meta("dual_lock_tick"))
 	if ported.has_method("set_tick"):
 		ported.set_tick(tick)
 	if hud.has_method("set_tick"):
@@ -132,7 +238,7 @@ func _draw() -> void:
 
 	var pf: Rect2 = Config.playfield()
 	var tree := get_tree()
-	var player = tree.get_first_node_in_group("player") if tree else null
+	var player = _player()
 
 	# HTML: ctx.save(); clip playfield
 	ctx.save()
@@ -140,17 +246,37 @@ func _draw() -> void:
 	ctx.rect(pf.position.x, pf.position.y, pf.size.x, pf.size.y)
 	ctx.clip()
 
-	# --- stage bg (cached) + boss ambience (live) ---
+	# HTML: if(screenShake>0.3) translate random; screenShake*=0.85
+	if CombatHelpers and float(CombatHelpers.screen_shake) > 0.3:
+		var sh := float(CombatHelpers.screen_shake)
+		ctx.translate((randf() - 0.5) * sh, (randf() - 0.5) * sh)
+		CombatHelpers.screen_shake = sh * 0.85
+	elif CombatHelpers:
+		CombatHelpers.screen_shake = 0.0
+
+	# --- stage bg (HTML full StageBg via bake) + boss ambience ---
 	_draw_stage_bg_cached_or_live(pf)
 	if GameState.state == GameState.State.PLAY or GameState.state == GameState.State.PAUSED:
 		if hud.has_method("drawBossAmbience"):
 			hud.drawBossAmbience()
 
-	# --- power radiance early (HTML before floaters) ---
+	# --- power radiance early (HTML before floaters; follows victory bob if celebrating) ---
 	if player and is_instance_valid(player) and combat_fx:
 		var pst := _player_state(player)
 		if not bool(pst.get("dead", false)):
+			# HTML: temp player.x/y bob before radiance when boss dead so bubble follows pose
+			if _boss_dead_celebrating() and combat_fx.has_method("poseParams"):
+				var pose_r := 0
+				if ProgressStore and ProgressStore.progress is Dictionary:
+					pose_r = int(ProgressStore.progress.get("pose", 0))
+				var Pr: Dictionary = combat_fx.poseParams(pose_r, float(tick))
+				pst["x"] = float(pst.get("x", 0)) + float(Pr.get("sway", 0)) * 0.4
+				pst["y"] = float(pst.get("y", 0)) - float(Pr.get("bounce", 0)) * 0.4
+			if ctx.has_method("set_add_behind"):
+				ctx.set_add_behind(true)
 			combat_fx.drawPowerRadiance(pst)
+			if ctx.has_method("set_add_behind"):
+				ctx.set_add_behind(false)
 
 	# --- floaters (confused.gif) ---
 	if ItemSystem:
@@ -159,23 +285,23 @@ func _draw() -> void:
 				_draw_floater(f)
 
 	# --- enemies then burns then bosses (HTML order) ---
-	if tree:
-		for e in tree.get_nodes_in_group("enemies"):
-			if not is_instance_valid(e) or e.is_in_group("bosses"):
-				continue
-			var er := float(e.get("radius")) if e.get("radius") != null else 15.0
-			if not _in_pf(e.global_position.x, e.global_position.y, er):
-				continue
-			_draw_enemy(e)
+	var enemies: Array = tree.get_nodes_in_group("enemies") if tree else []
+	var bosses: Array = tree.get_nodes_in_group("bosses") if tree else []
+	for e in enemies:
+		if not is_instance_valid(e) or e.is_in_group("bosses"):
+			continue
+		var er := float(e.get("radius")) if e.get("radius") != null else 15.0
+		if not _in_pf(e.global_position.x, e.global_position.y, er):
+			continue
+		_draw_enemy(e)
 	if ItemSystem:
 		for bn in ItemSystem.burns:
 			var br := float(bn.get("reach", bn.get("r", 40)))
 			if _in_pf(float(bn.get("x", 0)), float(bn.get("y", 0)), br):
 				_draw_burn(bn)
-	if tree:
-		for b in tree.get_nodes_in_group("bosses"):
-			if is_instance_valid(b):
-				_draw_boss_node(b)
+	for b in bosses:
+		if is_instance_valid(b):
+			_draw_boss_node(b)
 
 	# --- field clear gate ---
 	if StageFlow and StageFlow.has_method("is_field_cleared") and StageFlow.is_field_cleared():
@@ -241,14 +367,18 @@ func _draw() -> void:
 			if not by_col.has(col):
 				by_col[col] = []
 			by_col[col].append(p)
+		var use_circ: bool = ctx.has_method("fill_circle")
 		for col in by_col.keys():
 			ctx.fill_style(str(col))
 			for p in by_col[col]:
 				var life := float(p.get("life", 0))
 				ctx.global_alpha(clampf(life / 30.0, 0.0, 1.0))
-				ctx.begin_path()
-				ctx.arc(float(p.get("x", 0)), float(p.get("y", 0)), 2.2, 0, TAU)
-				ctx.fill()
+				if use_circ:
+					ctx.fill_circle(float(p.get("x", 0)), float(p.get("y", 0)), 2.2)
+				else:
+					ctx.begin_path()
+					ctx.arc(float(p.get("x", 0)), float(p.get("y", 0)), 2.2, 0, TAU)
+					ctx.fill()
 			ctx.global_alpha(1.0)
 		if ported.has_method("drawMeleeFx"):
 			var mfx: Array = []
@@ -270,6 +400,11 @@ func _draw() -> void:
 			ctx.fill_text(str(s.get("txt", "")), float(s.get("x", 0)), float(s.get("y", 0)))
 			ctx.text_align("left")
 			ctx.global_alpha(1.0)
+		# emotes (HTML drawEmote — array usually empty; emote() is no-op by request)
+		if ItemSystem and ItemSystem.get("emotes") is Array:
+			for em in ItemSystem.emotes:
+				if em is Dictionary:
+					_draw_emote(em)
 		# bomb pink flash
 		if player and is_instance_valid(player):
 			var bfx := float(player.bomb_fx) if player.get("bomb_fx") != null else 0.0
@@ -300,20 +435,28 @@ func _draw() -> void:
 		ctx.line_to(pf.position.x + pf.size.x, cl)
 		ctx.stroke()
 
-	# Hell portals on bosses
-	if tree and hud.has_method("drawHellPortal"):
-		for b in tree.get_nodes_in_group("bosses"):
+	# Hell portals on bosses (BossController: hell / hell_r / hell_t / hy — snake_case)
+	if hud.has_method("drawHellPortal"):
+		for b in bosses:
 			if not is_instance_valid(b):
 				continue
-			var hell_r := float(b.get("hellR")) if b.get("hellR") != null else 0.0
-			var hell_on := bool(b.get("hell")) if b.get("hell") != null else false
+			# Explicit types: `:=` + ternary on Node props fails parse ("no set type")
+			# and drops the entire WorldDraw script → blank playfield.
+			var hell_r: float = float(b.hell_r) if "hell_r" in b else 0.0
+			var hell_on: bool = bool(b.hell) if "hell" in b else false
 			if hell_on or hell_r > 1.0:
-				var rad := float(b.get("radius")) if b.get("radius") != null else 40.0
-				var ht := float(b.get("t")) if b.get("t") != null else float(tick)
+				var rad: float = float(b.radius) if "radius" in b else 40.0
+				var ht: float = float(b.hell_t) if "hell_t" in b else float(tick)
+				var hy_v: float = float(b.hy) if "hy" in b else float(b.global_position.y)
+				# HTML drawHellPortal(cx, hy) — portal anchored at sink origin, not sinking sprite
 				hud.drawHellPortal({
-					"x": b.global_position.x, "y": b.global_position.y,
+					"x": b.global_position.x,
+					"y": hy_v,
 					"hellR": hell_r if hell_r > 1.0 else rad,
-					"hellT": ht, "hy": b.global_position.y,
+					"hellT": ht,
+					"hy": hy_v,
+					"hellScale": float(b.hell_scale) if "hell_scale" in b else 1.0,
+					"hellSpin": float(b.hell_spin) if "hell_spin" in b else 0.0,
 				})
 
 	ctx.restore()
@@ -321,6 +464,7 @@ func _draw() -> void:
 	ctx.stroke_style("rgba(255,140,200,0.5)")
 	ctx.line_width(2)
 	ctx.stroke_rect(pf.position.x - 1, pf.position.y - 1, pf.size.x + 2, pf.size.y + 2)
+	last_draw_usec = Time.get_ticks_usec() - _t0
 
 func _draw_flash_msg(pf: Rect2) -> void:
 	var ft := float(CombatHelpers.flash_msg.get("t", 0))
@@ -409,6 +553,82 @@ func _draw_burn(bn: Dictionary) -> void:
 		ctx.global_composite_operation("source-over")
 	ctx.restore()
 
+func _draw_emote(em: Dictionary) -> void:
+	## HTML drawEmote — speech bubble + kind glyph (love/star/wow/happy)
+	var life := float(em.get("life", 0))
+	if life <= 0.0:
+		return
+	var a := minf(1.0, life / 12.0)
+	var yy := float(em.get("y", 0)) - (50.0 - life) * 0.55
+	var pop := minf(1.15, (50.0 - life) / 5.0)
+	ctx.save()
+	ctx.translate(float(em.get("x", 0)), yy)
+	ctx.scale(pop, pop)
+	ctx.global_alpha(a)
+	ctx.fill_style("#fff")
+	ctx.stroke_style("#ff6ec7")
+	ctx.line_width(1.8)
+	ctx.begin_path()
+	ctx.arc(0, 0, 13, 0, TAU)
+	ctx.fill()
+	ctx.stroke()
+	ctx.begin_path()
+	ctx.move_to(-3.5, 11)
+	ctx.line_to(0, 17)
+	ctx.line_to(3.5, 11)
+	ctx.close_path()
+	ctx.fill_style("#fff")
+	ctx.fill()
+	var k := str(em.get("kind", ""))
+	if k == "love":
+		ctx.fill_style("#ff4d8d")
+		ctx.begin_path()
+		ctx.move_to(0, 3)
+		ctx.bezier_curve_to(0, -2, -6, -2, -6, 1)
+		ctx.bezier_curve_to(-6, 4, 0, 6, 0, 8)
+		ctx.bezier_curve_to(0, 6, 6, 4, 6, 1)
+		ctx.bezier_curve_to(6, -2, 0, -2, 0, 3)
+		ctx.fill()
+	elif k == "star":
+		ctx.fill_style("#ffd24a")
+		ctx.begin_path()
+		for i in range(5):
+			var a2 := -PI / 2.0 + float(i) * TAU / 5.0
+			ctx.line_to(cos(a2) * 6.0, sin(a2) * 6.0)
+			var a3 := a2 + PI / 5.0
+			ctx.line_to(cos(a3) * 2.6, sin(a3) * 2.6)
+		ctx.close_path()
+		ctx.fill()
+	elif k == "wow":
+		ctx.stroke_style("#3a2030")
+		ctx.line_width(1.6)
+		ctx.begin_path()
+		ctx.move_to(-6, -3)
+		ctx.line_to(-2, -1)
+		ctx.line_to(-6, 1)
+		ctx.move_to(6, -3)
+		ctx.line_to(2, -1)
+		ctx.line_to(6, 1)
+		ctx.stroke()
+		ctx.fill_style("#3a2030")
+		ctx.begin_path()
+		ctx.arc(0, 3, 2.2, 0, TAU)
+		ctx.fill()
+	else:
+		# happy default
+		ctx.stroke_style("#3a2030")
+		ctx.line_width(1.5)
+		ctx.begin_path()
+		ctx.arc(0, 1, 5, 0.15, PI - 0.15)
+		ctx.stroke()
+		ctx.fill_style("#3a2030")
+		ctx.begin_path()
+		ctx.arc(-3.5, -2, 1.2, 0, TAU)
+		ctx.arc(3.5, -2, 1.2, 0, TAU)
+		ctx.fill()
+	ctx.global_alpha(1.0)
+	ctx.restore()
+
 func _draw_enemy(e: Node) -> void:
 	var st := {
 		"x": e.global_position.x,
@@ -465,20 +685,30 @@ func _draw_boss_node(b: Node) -> void:
 	var st := {
 		"x": b.global_position.x,
 		"y": b.global_position.y,
-		"r": float(b.get("radius")) if b.get("radius") != null else 40.0,
-		"t": float(b.get("t")) if b.get("t") != null else float(tick),
-		"hp": float(b.get("hp")) if b.get("hp") != null else 1.0,
+		"r": float(b.radius) if "radius" in b else 40.0,
+		"t": float(b.t) if "t" in b else float(tick),
+		"hp": float(b.hp) if "hp" in b else 1.0,
 		"maxhp": maxhp,
-		"phase": int(b.get("phase")) if b.get("phase") != null else 0,
-		"intro": float(b.get("intro")) if b.get("intro") != null else 0.0,
-		"dead": bool(b.get("dead")) if b.get("dead") != null else false,
+		"phase": int(b.phase) if "phase" in b else 0,
+		"intro": float(b.intro) if "intro" in b else 0.0,
+		"dead": bool(b.dead) if "dead" in b else false,
 		"data": data if data is Dictionary else {},
 		"hudName": hud,
 		"portrait": str(data.get("portrait", "")) if data is Dictionary else "",
-		"flash": float(b.get("flash")) if b.get("flash") != null else 0.0,
-		"face": float(b.get("face")) if b.get("face") != null else (PI / 2.0),
-		"twin": bool(b.get("twin")) if b.get("twin") != null else false,
-		"active": str(b.get("active_twin")) if b.get("active_twin") != null else "",
+		"flash": float(b.flash) if "flash" in b else 0.0,
+		"face": float(b.face) if "face" in b else (PI / 2.0),
+		"twin": bool(b.twin) if "twin" in b else false,
+		"active": str(b.active_twin) if "active_twin" in b else "",
+		# HTML Wynn hell cutscene — drawBoss applies shake/spin/scale
+		"hell": bool(b.hell) if "hell" in b else false,
+		"hellR": float(b.hell_r) if "hell_r" in b else 0.0,
+		"hellT": float(b.hell_t) if "hell_t" in b else 0.0,
+		"hellSpin": float(b.hell_spin) if "hell_spin" in b else 0.0,
+		"hellScale": float(b.hell_scale) if "hell_scale" in b else 1.0,
+		"hellShake": float(b.hell_shake) if "hell_shake" in b else 0.0,
+		"hy": float(b.hy) if "hy" in b else b.global_position.y,
+		# HTML drawBoss grows the white death disc from deadT. Wynn uses hell instead.
+		"deadT": float(b.dead_t) if "dead_t" in b else 0.0,
 	}
 	ported.drawBoss(st)
 
@@ -491,8 +721,9 @@ func _draw_bullet_node(b: Node) -> void:
 	if team == 0 and pshot:
 		var st := {
 			"x": b.global_position.x, "y": b.global_position.y, "r": r,
-			"vx": b.velocity.x if b.get("velocity") != null else 0.0,
-			"vy": b.velocity.y if b.get("velocity") != null else 0.0,
+			# HTML s.vx/s.vy are px/frame; Godot velocity is px/sec
+			"vx": (b.velocity.x / 60.0) if b.get("velocity") != null else 0.0,
+			"vy": (b.velocity.y / 60.0) if b.get("velocity") != null else 0.0,
 			"gat": bool(b.gat) if b.get("gat") != null else false,
 			"nade": bool(b.nade) if b.get("nade") != null else false,
 			"vrip": bool(b.vrip) if b.get("vrip") != null else false,
@@ -537,8 +768,13 @@ func _player_state(player: Node) -> Dictionary:
 	var vx_v: float = 0.0
 	var vy_v: float = 0.0
 	if not dual_lock and player.get("velocity") != null:
-		vx_v = float(player.velocity.x)
-		vy_v = float(player.velocity.y)
+		# HTML p.vx/p.vy are px/frame; Godot velocity is px/sec → /60 for drawBobina limb amp
+		vx_v = float(player.velocity.x) / 60.0
+		vy_v = float(player.velocity.y) / 60.0
+	# HTML play never writes p.lean (stays 0 from initPlayer); only poseParams sets lean for menus
+	var lean_v: float = 0.0
+	if player.get("lean") != null:
+		lean_v = float(player.lean)
 	var st := {
 		"x": player.global_position.x,
 		"y": player.global_position.y,
@@ -550,6 +786,7 @@ func _player_state(player: Node) -> Dictionary:
 		"vx": vx_v,
 		"vy": vy_v,
 		"face": face_v,
+		"lean": lean_v,
 		"walk": 0.0,
 		"bombFx": float(player.bomb_fx) if player.get("bomb_fx") != null else 0.0,
 		"dash": float(player.dash) if player.get("dash") != null else 0.0,
@@ -576,62 +813,211 @@ func _player_state(player: Node) -> Dictionary:
 		st["expr"] = player.get("expr")
 	return st
 
+func _face_bucket(face: float) -> float:
+	## Must match BobinaDrawCache.FACE_BINS so aura/bodyCtr share the sprite orientation.
+	if bobina_cache != null and bobina_cache.has_method("_face_bucket"):
+		return float(bobina_cache._face_bucket(face))
+	const FACE_BINS := 24
+	var step := TAU / float(FACE_BINS)
+	return roundf(face / step) * step
+
+func _body_ctr_st(st: Dictionary) -> Vector2:
+	## HTML bodyCtr — every body wrap (aura, shield, rapid, vial, phase) uses this.
+	if CombatHelpers and CombatHelpers.has_method("body_ctr"):
+		return CombatHelpers.body_ctr({
+			"x": float(st.get("x", 0)),
+			"y": float(st.get("y", 0)),
+			"face": float(st.get("face", -PI / 2.0)),
+		})
+	var face := float(st.get("face", -PI / 2.0))
+	var r := face + PI / 2.0
+	return Vector2(float(st.get("x", 0)) - sin(r) * 16.0, (float(st.get("y", 0)) - 16.0) + cos(r) * 16.0)
+
+func _defer_body(st: Dictionary, mode: String, pose: int = 0, expr = null, face: float = 0.0) -> void:
+	## BobinaPass._draw runs after this parent pass, between AddBack and AddLayer.
+	_bob_st = st.duplicate(true)
+	_bob_mode = mode
+	_bob_pose = pose
+	_bob_expr = expr
+	_bob_face = face
+	_bob_xform = ctx._xform
+	_bob_clip = ctx._clip.duplicate(true) if ctx._clip is Dictionary else {}
+	_bob_pending = true
+
+func draw_bobina_pass() -> void:
+	if not _bob_pending or ctx == null or _bob_host == null:
+		return
+	_bob_pending = false
+	ctx.bind(_bob_host)
+	ctx._xform = _bob_xform
+	ctx._clip = _bob_clip
+	ctx._gco = "source-over"
+	ctx._path = PackedVector2Array()
+	ctx._subpaths.clear()
+	if _bob_mode == "pose":
+		_draw_posed_field(_bob_st, _bob_pose, _bob_expr, _bob_face)
+	else:
+		_draw_bobina_cached_or_live(_bob_st)
+	_draw_player_rings(_bob_st, _body_ctr_st(_bob_st))
+	ctx.bind(self)
+
 func _draw_bobina_cached_or_live(st: Dictionary) -> void:
-	## Phase 1.2: SubViewport-baked drawBobina when state is cacheable.
-	## High-motion states (dash/bomb) stay live for exact FX.
-	var dash := float(st.get("dash", 0))
-	var bomb := float(st.get("bombFx", 0))
-	var use_cache := bobina_cache != null and dash <= 0.0 and bomb <= 0.0
-	if use_cache and bobina_cache.has_method("get_play_texture"):
-		var tex: Texture2D = bobina_cache.get_play_texture(st)
-		if tex != null and ctx.has_method("draw_image"):
-			var tw := float(tex.get_width())
-			var th := float(tex.get_height())
-			var px := float(st.get("x", 0))
-			var py := float(st.get("y", 0))
-			# iframe flash (HTML: alpha 0.5 every other 4 frames of invuln)
-			var iframe := float(st.get("iframe", 0))
-			var flash := iframe > 0.0 and (int(floorf(iframe / 4.0)) % 2) == 1
-			if flash:
-				ctx.global_alpha(0.5)
-			ctx.draw_image(tex, px - tw * 0.5, py - th * 0.5, tw, th)
-			if flash:
-				ctx.global_alpha(1.0)
-			return
-	# Live full drawer (cache miss or dash/bomb)
-	ported.drawBobina(st)
+	## HTML drawBobina every frame — breath, blink, walk, dash, bomb. No frozen blit.
+	if ported and ported.has_method("drawBobina"):
+		ported.drawBobina(st)
+		return
+	var px := float(st.get("x", 0))
+	var py := float(st.get("y", 0))
+	ctx.fill_style("#ffb6d9")
+	ctx.begin_path()
+	ctx.arc(px, py, 14, 0, TAU)
+	ctx.fill()
+
+func _boss_dead_celebrating() -> bool:
+	## HTML: boss && boss.dead && boss.intro<=0 → on-field victory pose
+	var tree := get_tree()
+	if tree == null:
+		return false
+	for b in tree.get_nodes_in_group("bosses"):
+		if not is_instance_valid(b):
+			continue
+		var dead := bool(b.get("dead")) if b.get("dead") != null else false
+		var intro := float(b.get("intro")) if b.get("intro") != null else 0.0
+		if dead and intro <= 0.0:
+			return true
+	return false
+
+func _draw_posed_field(st: Dictionary, pose: int, expr, face: float) -> void:
+	## HTML drawPosedFigure(..., motionScale=0) for field victory — position already bobbed
+	if combat_fx == null or ported == null or not ported.has_method("drawBobina"):
+		_draw_bobina_cached_or_live(st)
+		return
+	var t := float(tick)
+	var P: Dictionary = combat_fx.poseParams(pose, t) if combat_fx.has_method("poseParams") else {}
+	var expr_f = expr if expr != null else P.get("expr", "smile")
+	var rr := face + PI / 2.0
+	var pcx := -sin(rr) * 16.0
+	var pcy := -16.0 + cos(rr) * 16.0
+	var hold = null
+	if pose == 5 and combat_fx.has_method("coffeeHold"):
+		hold = combat_fx.coffeeHold(t)
+	var bob := {
+		"x": 0.0, "y": 0.0, "iframe": 0, "focus": false, "walk": 0, "bombFx": 0,
+		"face": face,
+		"vx": float(P.get("vx", 0)),
+		"vy": float(P.get("vy", 0)),
+		"lean": float(P.get("lean", 0)),
+		"outfit": str(st.get("outfit", GameState.selected_outfit if GameState else "og")),
+		"tick": tick,
+	}
+	if expr_f != null and str(expr_f) != "":
+		bob["expr"] = expr_f
+	if hold != null:
+		bob["hold"] = hold
+	ctx.save()
+	# motionScale=0: no extra sway/bounce here (already applied to st x/y)
+	ctx.translate(float(st.get("x", 0)), float(st.get("y", 0)))
+	ctx.scale(1.0, float(P.get("sq", 1.0)))
+	ctx.translate(pcx, pcy)
+	ctx.rotate(float(P.get("rot", 0)))
+	ctx.translate(-pcx, -pcy)
+	if ported.has_method("set_tick"):
+		ported.set_tick(tick)
+	ported.drawBobina(bob)
+	if combat_fx.has_method("drawPoseProp"):
+		combat_fx.drawPoseProp(pose, t)
+	ctx.restore()
 
 func _draw_player(player: Node) -> void:
 	var st := _player_state(player)
+	if bool(st.get("dead", false)):
+		return
+	# HTML field victory pose after boss down (drawPosedFigure, motionScale 0)
+	var celeb := _boss_dead_celebrating()
+	if celeb and combat_fx and combat_fx.has_method("poseParams"):
+		var pose := 0
+		if ProgressStore and ProgressStore.progress is Dictionary:
+			pose = int(ProgressStore.progress.get("pose", 0))
+		var face_i := 0
+		if ProgressStore and ProgressStore.progress is Dictionary:
+			face_i = int(ProgressStore.progress.get("face", 0))
+		var P: Dictionary = combat_fx.poseParams(pose, float(tick))
+		# HTML: temp offset player by sway*0.4 / -bounce*0.4 so aura follows bob
+		st["x"] = float(st.get("x", 0)) + float(P.get("sway", 0)) * 0.4
+		st["y"] = float(st.get("y", 0)) - float(P.get("bounce", 0)) * 0.4
+		var face_v := float(st.get("face", -PI / 2.0))
+		var expr = null
+		# MenuHelpers is RefCounted (not autoload) — load const VICTORY_FACES
+		var MH = load("res://scripts/ui/menu/MenuHelpers.gd")
+		var faces: Array = MH.VICTORY_FACES if MH else []
+		if face_i >= 0 and face_i < faces.size():
+			var fd = faces[face_i]
+			if fd is Dictionary and fd.get("expr") != null:
+				expr = fd.get("expr")
+		if combat_fx:
+			if ctx.has_method("set_add_behind"):
+				ctx.set_add_behind(true)
+			combat_fx.drawPowerAura(st)
+			if ctx.has_method("set_add_behind"):
+				ctx.set_add_behind(false)
+		# Source-over body is a later canvas item so it covers the aura interior.
+		_defer_body(st, "pose", pose, expr, face_v)
+		return
+	# Continuous face for live/dash; face-bin for cache so soap bubble shares sprite orientation.
+	# HTML face is continuous; 24 bins → ≤7.5° (bodyCtr error ≤ ~2px).
+	var face_cont := float(st.get("face", -PI / 2.0))
+	var dash := float(st.get("dash", 0))
+	var bomb := float(st.get("bombFx", 0))
+	var use_live := dash > 0.0 or bomb > 0.0
+	if use_live:
+		st["face"] = face_cont
+	else:
+		st["face"] = _face_bucket(face_cont)
 	if combat_fx:
+		if ctx.has_method("set_add_behind"):
+			ctx.set_add_behind(true)
 		combat_fx.drawDashComet(st)
 		combat_fx.drawPowerAura(st)
-	# Full drawBobina — cache bake when possible; live fallback (never a placeholder circle)
-	_draw_bobina_cached_or_live(st)
-	if combat_fx:
-		combat_fx.drawOptions(true)
-	# shield / rapid / vial / phase rings — HTML overlays on Bobina
+		if ctx.has_method("set_add_behind"):
+			ctx.set_add_behind(false)
+	# HTML defines drawOptions but never calls it from draw().
+	_defer_body(st, "live")
+
+func _draw_player_rings(st: Dictionary, bc: Vector2) -> void:
+	## HTML overlays: bodyCtr for shield/rapid/vial/phase; feet for focus hitbox
 	var shield_t := float(st.get("shieldT", 0))
 	if shield_t > 0.0:
 		var a := 0.55 * (shield_t / 50.0 if shield_t < 50.0 else 1.0)
 		ctx.save()
-		ctx.translate(st["x"], st["y"])
+		ctx.translate(bc.x, bc.y)
 		ctx.global_alpha(a)
 		ctx.stroke_style("#e8a860")
 		ctx.line_width(2.5)
+		if ctx.has_method("shadow_color"):
+			ctx.shadow_color("#e8a860")
+			ctx.shadow_blur(12)
 		ctx.begin_path()
 		ctx.arc(0, 0, 23, 0, TAU)
 		ctx.stroke()
+		if ctx.has_method("clear_shadow"):
+			ctx.clear_shadow()
+		ctx.stroke_style("rgba(255,240,214,0.75)")
+		ctx.line_width(1.2)
+		for i in range(6):
+			var ang := float(tick) * 0.05 + float(i) * 1.047
+			ctx.begin_path()
+			ctx.arc(0, 0, 23, ang, ang + 0.35)
+			ctx.stroke()
 		ctx.restore()
 	var rapid_t := float(st.get("rapidT", 0))
 	if rapid_t > 0.0:
 		ctx.save()
-		ctx.translate(st["x"], st["y"])
+		ctx.translate(bc.x, bc.y)
 		ctx.global_alpha(0.5)
 		ctx.fill_style("#ffe14a")
 		for i in range(3):
 			ctx.begin_path()
-			ctx.arc(randf_range(-6, 6), 10 + randf() * 8, 1.6, 0, TAU)
+			ctx.arc((randf() - 0.5) * 12.0, 10.0 + randf() * 8.0, 1.6, 0, TAU)
 			ctx.fill()
 		ctx.restore()
 	var vial_hits := int(st.get("vialHits", 0))
@@ -639,25 +1025,30 @@ func _draw_player(player: Node) -> void:
 	if vial_hits > 0:
 		var vf := vial_t / 50.0 if vial_t < 50.0 else 1.0
 		ctx.save()
-		ctx.translate(st["x"], st["y"])
+		ctx.translate(bc.x, bc.y)
 		ctx.global_alpha(0.62 * vf)
 		ctx.stroke_style("#9d6bff")
 		ctx.line_width(2.4)
+		if ctx.has_method("shadow_color"):
+			ctx.shadow_color("#9d6bff")
+			ctx.shadow_blur(14)
 		ctx.begin_path()
 		ctx.arc(0, 0, 25, 0, TAU)
 		ctx.stroke()
+		if ctx.has_method("clear_shadow"):
+			ctx.clear_shadow()
 		ctx.global_alpha(vf)
 		ctx.fill_style("#c9a6ff")
 		for i in range(vial_hits):
-			var ang := float(tick) * 0.06 + float(i) * (TAU / 3.0)
+			var ang2 := float(tick) * 0.06 + float(i) * (TAU / 3.0)
 			ctx.begin_path()
-			ctx.arc(cos(ang) * 25.0, sin(ang) * 25.0, 3.4, 0, TAU)
+			ctx.arc(cos(ang2) * 25.0, sin(ang2) * 25.0, 3.4, 0, TAU)
 			ctx.fill()
 		ctx.restore()
 	var phase_t := float(st.get("phaseT", 0))
 	if phase_t > 0.0:
 		ctx.save()
-		ctx.translate(st["x"], st["y"])
+		ctx.translate(bc.x, bc.y)
 		if ctx.has_method("global_composite_operation"):
 			ctx.global_composite_operation("lighter")
 		for k in range(2):
@@ -674,4 +1065,24 @@ func _draw_player(player: Node) -> void:
 		ctx.begin_path()
 		ctx.arc(0, 0, 28, -PI / 2.0, -PI / 2.0 + TAU * (phase_t / 180.0))
 		ctx.stroke()
+		ctx.restore()
+	# HTML focus hitbox ring is at FEET (p.x,p.y) — not bodyCtr (drawBobina end)
+	if bool(st.get("focus", false)) and not bool(st.get("dead", false)):
+		ctx.save()
+		ctx.translate(float(st.get("x", 0)), float(st.get("y", 0)))
+		ctx.stroke_style("#fff")
+		ctx.line_width(1.4)
+		ctx.begin_path()
+		ctx.arc(0, 0, 4, 0, TAU)
+		ctx.stroke()
+		ctx.fill_style("#ff3b8e")
+		ctx.begin_path()
+		ctx.arc(0, 0, 2, 0, TAU)
+		ctx.fill()
+		ctx.stroke_style("rgba(255,120,190,0.7)")
+		for i in range(4):
+			var af := float(tick) * 0.06 + float(i) * 1.57
+			ctx.begin_path()
+			ctx.arc(0, 0, 9, af, af + 0.7)
+			ctx.stroke()
 		ctx.restore()

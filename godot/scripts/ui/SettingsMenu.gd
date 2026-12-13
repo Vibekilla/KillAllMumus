@@ -32,7 +32,7 @@ func _apply_html_chrome() -> void:
 	var panel := get_node_or_null("Panel") as PanelContainer
 	OverlayTheme.apply_settings_card(panel, dim)
 	if panel:
-		var w := 420.0
+		var w := 440.0
 		var host: CenterContainer = get_node_or_null("CenterHost") as CenterContainer
 		if host == null:
 			host = CenterContainer.new()
@@ -47,17 +47,19 @@ func _apply_html_chrome() -> void:
 		panel.custom_minimum_size = Vector2(w, 0)
 		panel.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 		panel.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	var title := get_node_or_null("Panel/VBox/Title") as Label
+		var vbox0 := panel.get_node_or_null("VBox") as VBoxContainer
+		if vbox0:
+			vbox0.add_theme_constant_override("separation", 3)
+	var vbox: Node = _settings_vbox()
+	var title := (vbox.get_node_or_null("Title") if vbox else null) as Label
 	if title:
 		title.add_theme_color_override("font_color", OverlayTheme.TITLE_SET)
 		title.add_theme_font_size_override("font_size", 22)
-	var sub := get_node_or_null("Panel/VBox/Sub") as Label
+	var sub := (vbox.get_node_or_null("Sub") if vbox else null) as Label
 	if sub:
+		sub.text = "Sound, speedrun & display"
 		sub.add_theme_color_override("font_color", OverlayTheme.SUB)
 		sub.add_theme_font_size_override("font_size", 12)
-	var vbox: Node = null
-	if panel:
-		vbox = panel.get_node_or_null("VBox")
 	for sec_name in ["SecAudio", "SecGame", "SecMouse", "SecMore"]:
 		var sec := (vbox.get_node_or_null(sec_name) if vbox else null) as Label
 		if sec:
@@ -76,28 +78,42 @@ func _apply_html_chrome() -> void:
 			node = speed_slider
 		elif vbox:
 			node = vbox.get_node_or_null(n)
-		if node and node is CanvasItem:
-			(node as CanvasItem).visible = false
+		OverlayTheme.hide_row(node)
 	OverlayTheme.style_label(music_label)
 	OverlayTheme.style_label(sfx_label)
+	OverlayTheme.split_value_row(music_label)
+	OverlayTheme.split_value_row(sfx_label)
 	OverlayTheme.style_slider(music_slider)
 	OverlayTheme.style_slider(sfx_slider)
-	OverlayTheme.style_button(speedrun_btn, "ghost")
+	# Volume, playlist, and the transport live on the Sound card. These rows stay for the saved values.
+	for hidden in [music_label, music_slider, sfx_label, sfx_slider]:
+		OverlayTheme.hide_row(hidden)
 	if speedrun_btn:
 		speedrun_btn.text = "Skip villain monologues"
-	# HTML .set-hint copy under rows
-	if vbox and vbox.get_node_or_null("HintMusic") == null:
-		_insert_hint(vbox, music_slider, "HintMusic", "Bobina's lofi radio stream.")
-		_insert_hint(vbox, sfx_slider, "HintSfx", "Shots, hits, pickups and jingles.")
-		if speedrun_btn:
-			_insert_hint(vbox, speedrun_btn, "HintSpeedrun", "“Bobina hates monologues too.” Cuts straight to the fights.")
+	# HTML .set-hint copy under the rows that stayed on this card
+	if vbox and vbox.get_node_or_null("HintSpeedrun") == null and speedrun_btn:
+		_insert_hint(vbox, speedrun_btn, "HintSpeedrun", "“Bobina hates monologues too.” Cuts straight to the fights.")
+	if vbox and vbox.get_node_or_null("HintReset") == null:
 		var reset_n := vbox.get_node_or_null("ResetInvBtn")
 		if reset_n:
-			_insert_hint(vbox, reset_n, "HintReset", "Clears bought gear & skulls. Keeps emblems, outfits & NG+.")
+			_insert_hint(vbox, reset_n, "HintReset", "Clears bought weapons, specials, melee, items & skulls back to the starter kit. Keeps emblems, outfits & NG+ progress.")
+	var sound_btn: Button = vbox.get_node_or_null("SoundBtn") as Button if vbox else null
+	if vbox and sound_btn == null:
+		sound_btn = Button.new()
+		sound_btn.name = "SoundBtn"
+		sound_btn.text = "🔊 Sound — volume, playlist & tracks"
+		sound_btn.pressed.connect(_on_sound)
+		vbox.add_child(sound_btn)
+		var audio_anchor := vbox.get_node_or_null("SecAudio")
+		if audio_anchor:
+			vbox.move_child(sound_btn, audio_anchor.get_index() + 1)
 	# HTML section labels: Display / Controls / Data (not single “MORE”)
 	var sec_more := vbox.get_node_or_null("SecMore") as Label if vbox else null
 	if sec_more:
 		sec_more.text = "DISPLAY"
+	var sec_audio := vbox.get_node_or_null("SecAudio") as Label if vbox else null
+	if sec_audio:
+		sec_audio.text = "SOUND"
 	var display := (vbox.get_node_or_null("DisplayBtn") if vbox else null) as Button
 	var keybinds := (vbox.get_node_or_null("KeybindsBtn") if vbox else null) as Button
 	var help := (vbox.get_node_or_null("HelpBtn") if vbox else null) as Button
@@ -125,18 +141,142 @@ func _apply_html_chrome() -> void:
 		OverlayTheme.style_label(sl)
 		vbox.add_child(sl)
 		vbox.move_child(sl, speedrun_btn.get_index())
-	OverlayTheme.style_button(display, "ghost")
-	OverlayTheme.style_button(keybinds, "ghost")
+		OverlayTheme.split_value_row(sl)
+	OverlayTheme.style_button(sound_btn, "cyan")
+	if sound_btn:
+		sound_btn.text = "🔊 Sound — volume, playlist & tracks"
+	OverlayTheme.style_button(display, "cyan")
+	OverlayTheme.style_button(keybinds, "cyan")
 	OverlayTheme.style_button(help, "help")
-	OverlayTheme.style_button(reset_btn, "ghost")
-	OverlayTheme.style_button(close, "ghost")
+	OverlayTheme.style_button(reset_btn, "reset")
+	OverlayTheme.style_button(close, "done")
+	# HTML .set-card fits Reset+Done at 540p; slightly tighter rows than OverlayTheme 40px
+	for b in [sound_btn, display, keybinds, help, reset_btn, close, speedrun_btn]:
+		if b:
+			b.custom_minimum_size.y = 32
 	var ver := (vbox.get_node_or_null("Ver") if vbox else null) as Label
 	if ver:
 		ver.add_theme_color_override("font_color", Color(0.416, 0.353, 0.447))
 		ver.add_theme_font_size_override("font_size", 10)
+		if FontBank and FontBank.ui:
+			ver.add_theme_font_override("font", FontBank.ui)
 		ver.text = "🐻 Bobina: KILL ALL MUMUS!!  ·  v1.9.0  ·  A Bobina Council production"
 	if reset_confirm is PanelContainer:
 		(reset_confirm as PanelContainer).add_theme_stylebox_override("panel", OverlayTheme.card_style(OverlayTheme.PINK, 16))
+	# HTML overflow-y:auto after all chrome/hints exist so the card sizes to content
+	if panel:
+		var vb := _settings_vbox()
+		if vb:
+			var max_h: float = 500.0
+			if Config:
+				max_h = minf(500.0, float(Config.H) * 0.92)
+			OverlayTheme.wrap_overflow_scroll(panel, vb, 440.0, max_h)
+			_pin_reset_done_footer(panel, vb, max_h)
+
+func _pin_reset_done_footer(panel: PanelContainer, vb: VBoxContainer, max_h: float) -> void:
+	## Keep Reset/Done/ver on-screen at 540p (HTML overlay uses 92dvh of the *browser*).
+	var scroll := vb.get_parent() as ScrollContainer
+	if scroll == null or panel == null:
+		return
+	var outer := panel.get_node_or_null("Outer") as VBoxContainer
+	if outer == null:
+		outer = VBoxContainer.new()
+		outer.name = "Outer"
+		outer.add_theme_constant_override("separation", 6)
+		outer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		panel.add_child(outer)
+		scroll.reparent(outer)
+	var footer := outer.get_node_or_null("Footer") as VBoxContainer
+	if footer == null:
+		footer = VBoxContainer.new()
+		footer.name = "Footer"
+		footer.add_theme_constant_override("separation", 3)
+		outer.add_child(footer)
+	# HTML order: DATA, Reset Inventory, hint, Done, version.
+	for n in ["SecData", "ResetInvBtn", "HintReset", "CloseBtn", "Ver"]:
+		var node := vb.get_node_or_null(n)
+		if node and node.get_parent() != footer:
+			node.reparent(footer)
+	# Autowrap hints report a one-line minimum until they have a column width.
+	var col_w := maxf(280.0, panel.custom_minimum_size.x - 36.0)
+	footer.custom_minimum_size.x = col_w
+	var foot_h := 0.0
+	var fcount := 0
+	var fsep := float(footer.get_theme_constant("separation"))
+	for c in footer.get_children():
+		var ctrl := c as Control
+		if ctrl == null or not ctrl.visible:
+			continue
+		if fcount > 0:
+			foot_h += fsep
+		var row_h := ctrl.get_combined_minimum_size().y
+		var lab := c as Label
+		if lab and lab.autowrap_mode != TextServer.AUTOWRAP_OFF:
+			var font := lab.get_theme_font("font")
+			var fs := lab.get_theme_font_size("font_size")
+			if font:
+				row_h = maxf(row_h, font.get_multiline_string_size(lab.text, HORIZONTAL_ALIGNMENT_LEFT, col_w, fs).y)
+		foot_h += row_h
+		fcount += 1
+	if foot_h < 8.0:
+		foot_h = 90.0
+	var chrome := 30.0
+	var sb := panel.get_theme_stylebox("panel")
+	if sb:
+		chrome = sb.get_margin(SIDE_TOP) + sb.get_margin(SIDE_BOTTOM)
+	var outer_sep := float(outer.get_theme_constant("separation"))
+	var inner := maxf(120.0, max_h - chrome - outer_sep - foot_h)
+	scroll.custom_minimum_size.y = minf(float(scroll.custom_minimum_size.y), inner)
+	# HTML .set-card scrollbar is 11px. The default Godot bar ate the version line.
+	var bar := scroll.get_v_scroll_bar()
+	if bar:
+		bar.custom_minimum_size.x = 11.0
+	panel.reset_size()
+
+func expand_for_dual() -> void:
+	## Match HTML dual: the .set-card shot is the full card, including Reset/Done.
+	## Do not pin a footer here — a 4000px scroll shoves that footer below the capture.
+	var panel := get_node_or_null("Panel") as PanelContainer
+	if panel == null:
+		panel = get_node_or_null("CenterHost/Panel") as PanelContainer
+	var vb := _settings_vbox()
+	if panel == null or vb == null:
+		return
+	var outer := panel.get_node_or_null("Outer") as VBoxContainer
+	if outer:
+		var footer := outer.get_node_or_null("Footer") as VBoxContainer
+		if footer:
+			for n in ["SecData", "ResetInvBtn", "HintReset", "CloseBtn", "Ver"]:
+				var node := footer.get_node_or_null(n)
+				if node:
+					node.reparent(vb)
+		var scroll := outer.get_node_or_null("Scroll") as ScrollContainer
+		if scroll:
+			scroll.reparent(panel)
+		outer.queue_free()
+	OverlayTheme.wrap_overflow_scroll(panel, vb, 440.0, 4000.0)
+
+func _settings_vbox() -> VBoxContainer:
+	## Panel/VBox or Panel/Scroll/VBox after HTML-style scroll wrap
+	var panel := get_node_or_null("Panel") as PanelContainer
+	if panel == null:
+		panel = get_node_or_null("CenterHost/Panel") as PanelContainer
+	if panel == null:
+		return null
+	var v := panel.get_node_or_null("VBox") as VBoxContainer
+	if v:
+		return v
+	var outer := panel.get_node_or_null("Outer") as VBoxContainer
+	if outer:
+		var sc2 := outer.get_node_or_null("Scroll") as ScrollContainer
+		if sc2:
+			var vv := sc2.get_node_or_null("VBox") as VBoxContainer
+			if vv:
+				return vv
+	var sc := panel.get_node_or_null("Scroll") as ScrollContainer
+	if sc:
+		return sc.get_node_or_null("VBox") as VBoxContainer
+	return null
 
 func _insert_hint(vbox: VBoxContainer, after: Node, name: String, text: String) -> void:
 	if after == null or vbox == null:
@@ -145,7 +285,7 @@ func _insert_hint(vbox: VBoxContainer, after: Node, name: String, text: String) 
 	h.name = name
 	h.text = text
 	h.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	h.add_theme_color_override("font_color", Color(0.55, 0.48, 0.60))
+	h.add_theme_color_override("font_color", Color(154.0 / 255.0, 139.0 / 255.0, 168.0 / 255.0))
 	h.add_theme_font_size_override("font_size", 11)
 	vbox.add_child(h)
 	vbox.move_child(h, after.get_index() + 1)
@@ -178,14 +318,14 @@ func _sync_ui() -> void:
 	_refresh_speedrun()
 
 func _set_pct_label(lab: Label, prefix: String, v: float) -> void:
-	if lab:
-		lab.text = "%s  %d%%" % [prefix, int(round(v))]
+	OverlayTheme.set_row_value(lab, prefix, "%d%%" % int(round(v)))
 
 func _refresh_follow_labels() -> void:
-	if follow_label and follow_slider:
-		follow_label.text = "Cursor Follow Tightness  %d%%" % int(follow_slider.value)
-	if speed_label and speed_slider:
-		speed_label.text = "Movement Speed  %.2f×" % (speed_slider.value / 100.0)
+	# Main settings hides mouse rows (HTML: those live under Controls / pause).
+	if follow_label and follow_label.visible and follow_slider:
+		OverlayTheme.set_row_value(follow_label, "Cursor Follow Tightness", "%d%%" % int(follow_slider.value))
+	if speed_label and speed_label.visible and speed_slider:
+		OverlayTheme.set_row_value(speed_label, "Movement Speed", "%.2f×" % (speed_slider.value / 100.0))
 
 func _refresh_speedrun() -> void:
 	if speedrun_btn:
@@ -197,16 +337,14 @@ func _refresh_speedrun() -> void:
 			speedrun_btn.add_theme_color_override("font_color", Color(0.776, 0.949, 0.682))
 		else:
 			speedrun_btn.add_theme_color_override("font_color", OverlayTheme.MUTED_BTN)
-	var vbox := get_node_or_null("CenterHost/Panel/VBox")
-	if vbox == null:
-		var p := get_node_or_null("Panel")
-		if p:
-			vbox = p.get_node_or_null("VBox")
-	var sl := vbox.get_node_or_null("SpeedrunLabel") as Label if vbox else null
+	var vbox := _settings_vbox()
+	var sl := vbox.find_child("SpeedrunLabel", true, false) as Label if vbox else null
 	if sl:
 		var on2 := GameState.speedrun
-		sl.text = "🏁 Speedrun Mode                    %s" % ("ON" if on2 else "OFF")
-		sl.add_theme_color_override("font_color", Color(1.0, 0.82, 0.48) if on2 else OverlayTheme.LABEL)
+		OverlayTheme.set_row_value(sl, "🏁 Speedrun Mode", "ON" if on2 else "OFF")
+	if speedrun_btn:
+		OverlayTheme.style_button(speedrun_btn, "toggle_on" if GameState.speedrun else "toggle_off")
+		speedrun_btn.text = "Skip villain monologues"
 
 func _on_music(v: float) -> void:
 	if AudioBus:
@@ -251,6 +389,11 @@ func _save_setting(key: String, v) -> void:
 		ProgressStore.progress["settings"] = st
 		ProgressStore.queue_save()
 
+func _on_sound() -> void:
+	var sm := get_tree().get_first_node_in_group("sound_menu")
+	if sm and sm.has_method("open_menu"):
+		sm.open_menu()
+
 func _on_display() -> void:
 	var dm := get_tree().get_first_node_in_group("display_menu")
 	if dm and dm.has_method("open_menu"):
@@ -291,17 +434,3 @@ func _on_close() -> void:
 	if reset_confirm:
 		reset_confirm.visible = false
 	GameState.return_to_title()
-
-func _unhandled_input(event: InputEvent) -> void:
-	if not visible:
-		return
-	if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_R:
-		_on_reset_inventory()
-		get_viewport().set_input_as_handled()
-		return
-	if event.is_action_pressed("shoot") or (event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE):
-		if reset_confirm and reset_confirm.visible:
-			_on_reset_cancel()
-		else:
-			_on_close()
-		get_viewport().set_input_as_handled()

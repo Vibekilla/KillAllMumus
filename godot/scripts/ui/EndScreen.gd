@@ -21,11 +21,14 @@ func _ready() -> void:
 		if c is not LineEdit:
 			c.visible = false
 	handle_edit = LineEdit.new()
-	handle_edit.placeholder_text = "@ X handle"
-	handle_edit.position = Vector2(Config.W * 0.5 - 140, Config.H * 0.5 + 40)
-	handle_edit.size = Vector2(280, 28)
+	handle_edit.placeholder_text = "@ your X handle (for credit)"
+	handle_edit.max_length = 15
+	handle_edit.alignment = HORIZONTAL_ALIGNMENT_CENTER
+	handle_edit.position = Vector2(Config.W * 0.5 - 156, Config.H * 0.5 + 20)
+	handle_edit.size = Vector2(312, 36)
 	handle_edit.visible = false
 	handle_edit.text_submitted.connect(func(t): _do_save(t))
+	_style_handle_edit()
 	add_child(handle_edit)
 
 	ctx = load("res://scripts/render/CanvasCompat.gd").new()
@@ -35,6 +38,8 @@ func _ready() -> void:
 
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	set_process(true)
+	# Above HudCanvas (z=5) so the 0.9 dim covers the side panel the way HTML does.
+	z_index = 8
 	visible = false
 	GameState.state_changed.connect(_on_state)
 	GameState.run_ended.connect(_on_ended)
@@ -81,6 +86,20 @@ func _draw() -> void:
 	if P2Meta.name_entry_open and not ApiClient.authenticated:
 		_draw_name_entry_chrome()
 
+func _cover_image(tex: Texture2D, x: float, y: float, w: float, h: float, radius: float) -> void:
+	## HTML object-fit cover inside a rounded clip.
+	var iw := float(tex.get_width())
+	var ih := float(tex.get_height())
+	var s := maxf(w / maxf(1.0, iw), h / maxf(1.0, ih))
+	var dw := iw * s
+	var dh := ih * s
+	ctx.save()
+	ctx.begin_path()
+	ctx.round_rect(x, y, w, h, radius)
+	ctx.clip()
+	ctx.draw_image(tex, x + (w - dw) / 2.0, y + (h - dh) / 2.0, dw, dh)
+	ctx.restore()
+
 func _draw_game_over() -> void:
 	var W = Config.W
 	var H = Config.H
@@ -90,7 +109,7 @@ func _draw_game_over() -> void:
 	var img = AssetBank.get_tex("maid") if AssetBank else null
 	var S = 200.0
 	if img:
-		ctx.draw_image(img, W / 2.0 - S / 2.0, 40, S, S)
+		_cover_image(img, W / 2.0 - S / 2.0, 40, S, S, 14)
 		ctx.stroke_style("#ff5b6e")
 		ctx.line_width(4)
 		ctx.begin_path()
@@ -126,10 +145,11 @@ func _draw_game_over() -> void:
 func _draw_win() -> void:
 	var W = Config.W
 	var H = Config.H
-	ctx.fill_style("#2a1030")
-	ctx.fill_rect(0, 0, W, H * 0.55)
-	ctx.fill_style("#4a1828")
-	ctx.fill_rect(0, H * 0.45, W, H * 0.55)
+	var win_bg = ctx.create_linear_gradient(0, 0, 0, H)
+	win_bg.add_color_stop(0, "#2a1030")
+	win_bg.add_color_stop(1, "#4a1828")
+	ctx.fill_style(win_bg)
+	ctx.fill_rect(0, 0, W, H)
 	# floating hearts
 	for i in range(24):
 		var hx = fposmod(float(i) * 97.0 + float(tick) * 1.5, W)
@@ -153,7 +173,19 @@ func _draw_win() -> void:
 	if cimg == null and AssetBank:
 		cimg = AssetBank.get_tex("win")  # fallback key
 	if cimg:
-		ctx.draw_image(cimg, ix, iy, iw2, ih2)
+		ctx.save()
+		# HTML shadowBlur rides the clipped drawImage. draw_image ignores
+		# shadow, so fill the same round rect first (transparent body, glow only),
+		# the same way the stage-clear banner does.
+		ctx.shadow_color("rgba(255,180,80,0.5)")
+		ctx.shadow_blur(22)
+		ctx.fill_style("rgba(0,0,0,0)")
+		ctx.begin_path()
+		ctx.round_rect(ix, iy, iw2, ih2, 14)
+		ctx.fill()
+		ctx.shadow_blur(0)
+		_cover_image(cimg, ix, iy, iw2, ih2, 14)
+		ctx.restore()
 		ctx.stroke_style("rgba(255,210,120,0.8)")
 		ctx.line_width(3)
 		ctx.begin_path()
@@ -218,15 +250,24 @@ func _draw_win() -> void:
 		ctx.font("italic 12px Trebuchet MS")
 		ctx.fill_text("No new Emblems this run — check the 🏅 Emblems menu for more to chase.", W / 2.0, y)
 	else:
+		# HTML: cap list to space above buttons (maxEm from (H-116-y)/15)
+		var earned: Array = []
 		for id in P2Meta.new_emblems:
-			var em = _emblem_def(str(id))
-			if em.is_empty():
-				continue
+			var em0 = _emblem_def(str(id))
+			if not em0.is_empty():
+				earned.append(em0)
+		var max_em := maxi(1, int(floor((H - 116.0 - y) / 15.0)))
+		var shown: Array = earned.slice(0, max_em)
+		for em in shown:
 			ctx.fill_style("#8fd0ff")
 			ctx.font("bold 12px monospace")
 			var extra = "  — unlocked a skin!" if em.get("outfit") else ""
-			ctx.fill_text("%s %s%s" % [em.get("icon", "★"), em.get("name", id), extra], W / 2.0, y)
+			ctx.fill_text("%s %s%s" % [em.get("icon", "★"), em.get("name", ""), extra], W / 2.0, y)
 			y += 15
+		if earned.size() > shown.size():
+			ctx.fill_style("#9a8ba8")
+			ctx.font("11px monospace")
+			ctx.fill_text("+%d more this run" % (earned.size() - shown.size()), W / 2.0, y)
 	var sy = H - 104.0
 	_draw_share_btn(W / 2.0, sy, true)
 	menu_btn = _draw_menu_btn(W / 2.0, sy + 38)
@@ -236,6 +277,28 @@ func _draw_win() -> void:
 	ctx.fill_text("PRESS " + MenuHelpers.kb("shoot") + " / TAP TO PLAY AGAIN", W / 2.0, H - 14)
 	retry_btn = {"x": W / 2.0 - 180, "y": H - 40, "w": 360, "h": 36}
 	ctx.text_align("left")
+
+func _style_handle_edit() -> void:
+	## HTML #ne-input
+	if handle_edit == null:
+		return
+	handle_edit.add_theme_font_size_override("font_size", 16)
+	handle_edit.add_theme_color_override("font_color", Color.WHITE)
+	handle_edit.add_theme_color_override("font_placeholder_color", Color(1, 1, 1, 0.55))
+	if FontBank and FontBank.ui:
+		handle_edit.add_theme_font_override("font", FontBank.ui)
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = Color("160c1a")
+	sb.border_color = Color("ff8ac0")
+	sb.set_border_width_all(1)
+	sb.set_corner_radius_all(8)
+	sb.content_margin_left = 12
+	sb.content_margin_right = 12
+	sb.content_margin_top = 6
+	sb.content_margin_bottom = 6
+	handle_edit.add_theme_stylebox_override("normal", sb)
+	handle_edit.add_theme_stylebox_override("focus", sb)
+	handle_edit.add_theme_stylebox_override("read_only", sb)
 
 func _draw_name_entry_chrome() -> void:
 	## HTML #nameEntry — guests sign in to publish. No typed handle.
@@ -351,16 +414,15 @@ func _draw_menu_btn(cx: float, y: float) -> Dictionary:
 	ctx.text_align("left")
 	return b
 
-func _draw_heart(x: float, y: float, s: float) -> void:
-	ctx.fill_style("#ff6ec7")
+func _draw_heart(x: float, y: float, r: float) -> void:
+	## HTML drawHeart — cubic bezier heart (#ff4d8d)
+	ctx.fill_style("#ff4d8d")
 	ctx.begin_path()
-	ctx.arc(x - s * 0.35, y, s * 0.4, 0, TAU)
-	ctx.arc(x + s * 0.35, y, s * 0.4, 0, TAU)
-	ctx.fill()
-	ctx.begin_path()
-	ctx.move_to(x - s * 0.7, y)
-	ctx.line_to(x, y + s * 0.85)
-	ctx.line_to(x + s * 0.7, y)
+	ctx.move_to(x, y + r * 0.3)
+	ctx.bezier_curve_to(x, y - r * 0.5, x - r, y - r * 0.5, x - r, y + r * 0.1)
+	ctx.bezier_curve_to(x - r, y + r * 0.7, x, y + r, x, y + r * 1.3)
+	ctx.bezier_curve_to(x, y + r, x + r, y + r * 0.7, x + r, y + r * 0.1)
+	ctx.bezier_curve_to(x + r, y - r * 0.5, x, y - r * 0.5, x, y + r * 0.3)
 	ctx.fill()
 
 func _emblem_def(id: String) -> Dictionary:

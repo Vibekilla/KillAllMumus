@@ -17,13 +17,15 @@ var phase: int = 0
 var phases: int = 3
 var spin: float = 0.0
 var intro: float = 90.0
+## HTML introDlg — hold intro open until monologue ends, then clearWaveMobs
+var intro_dlg: bool = true
 var dead: bool = false
 var dead_t: float = 0.0
 var flash: float = 0.0
 var special_used: bool = false
 var special_t: float = 0.0
 var stun: float = 0.0
-var radius: float = 36.0
+var radius: float = 38.0  # HTML spawnBoss r:38
 var mtx: float = 0.0
 var mty: float = 0.0
 var dash: bool = false
@@ -46,6 +48,8 @@ var hell_r: float = 0.0
 var hell_spin: float = 0.0
 var hell_scale: float = 1.0
 var hell_shake: float = 0.0
+## HTML b._push — one hit-sfx per continuous body contact cycle
+var _push: bool = false
 var hy: float = 0.0
 
 func _ready() -> void:
@@ -53,6 +57,15 @@ func _ready() -> void:
 	ctx.bind(self)
 	ported = load("res://scripts/render/PortedDraw.gd").new()
 	ported.setup(ctx)
+	set_physics_process(false)
+	if SimClock and not SimClock.sim_tick.is_connected(_on_sim_tick):
+		SimClock.sim_tick.connect(_on_sim_tick)
+	if not tree_exiting.is_connected(_disconnect_sim):
+		tree_exiting.connect(_disconnect_sim)
+
+func _disconnect_sim() -> void:
+	if SimClock and SimClock.sim_tick.is_connected(_on_sim_tick):
+		SimClock.sim_tick.disconnect(_on_sim_tick)
 
 func setup(pool: Node, pos: Vector2, stage: Dictionary) -> void:
 	bullet_pool = pool
@@ -60,29 +73,67 @@ func setup(pool: Node, pos: Vector2, stage: Dictionary) -> void:
 	boss_id = str(data.get("name", "boss"))
 	portrait = str(data.get("portrait", "ape"))
 	hud_name = str(data.get("name", boss_id))
-	max_hp = float(data.get("hp", 340)) * (1.0 + GameState.ng_plus * 0.08) * (1.15 if GameState.hard_mode else 1.0)
+	# HTML: Math.round(bd.hp * (2.1 + stageIdx*0.07)) — ~2× base, ramps by stage
+	var si := GameState.stage_index
+	var base_hp := float(data.get("hp", 340))
+	max_hp = float(round(base_hp * (2.1 + float(si) * 0.07)))
 	hp = max_hp
 	global_position = pos
 	color = Color.html(str(data.get("color", "#c9a24b")))
-	phases = 3 if GameState.stage_index > 0 else 2
-	if portrait == "bogdanoff":
+	# HTML spawnBoss always phases:3 (twin overrides to 1)
+	phases = 3
+	if portrait == "bogdanoff" or bool(data.get("twin", false)):
 		twin = true
 		special_used = true  # HTML: twins skip generic special phase
 		phases = 1
+		# HTML: each twin pool is 60% of scaled boss HP
+		var th := float(round(max_hp * 0.6))
+		max_hp = th
+		hp = th
 		tw = {
-			"igor": {"hp": max_hp, "max": max_hp, "done": false},
-			"grichka": {"hp": max_hp, "max": max_hp, "done": false},
+			"igor": {"hp": th, "max": th, "done": false},
+			"grichka": {"hp": th, "max": th, "done": false},
 		}
 		active_twin = "igor"
 		hud_name = "Igor Bogdanoff"
 		# HTML: boss.swapCd=420+((Math.random()*180)|0)
 		swap_cd = 420.0 + float(randi() % 180)
-	intro = 20.0 if GameState.speedrun else 90.0
+	# HTML: intro:9999, introDlg:true; speedrun startDialog no-ops → drop intro immediately
+	intro_dlg = not GameState.speedrun
+	intro = 20.0 if GameState.speedrun else 9999.0
 	var pf: Rect2 = Config.playfield()
 	mtx = pf.get_center().x
-	mty = pf.position.y + 100
+	# HTML ty = PF.y+110 (enter from above)
+	mty = pf.position.y + 110.0
+	# Prefer HTML entry Y (above PF) when caller passed mid-field
+	if global_position.y > pf.position.y:
+		global_position.y = pf.position.y - 40.0
 	add_to_group("enemies")
 	add_to_group("bosses")
+	_sync_collision_radius()
+	# HTML: startDialog(bd.intro, bd); sfx('card')
+	if not GameState.speedrun and StageFlow and StageFlow.has_method("start_dialog"):
+		var intro_lines = data.get("intro", [])
+		if intro_lines is Array and (intro_lines as Array).size() > 0:
+			StageFlow.start_dialog((intro_lines as Array).duplicate(), data)
+		else:
+			intro_dlg = false
+			intro = 90.0
+	if AudioBus:
+		AudioBus.sfx("card")
+
+func _sync_collision_radius() -> void:
+	## HTML r:38; pshot hit uses (b.r+6) → shape 40 pairs with default pshot r≈4
+	radius = 38.0
+	var cs := get_node_or_null("CollisionShape2D") as CollisionShape2D
+	if cs == null:
+		return
+	var sh := cs.shape as CircleShape2D
+	if sh == null:
+		return
+	sh = sh.duplicate() as CircleShape2D
+	cs.shape = sh
+	sh.radius = 40.0
 
 var _draw_age: int = 0
 
@@ -92,11 +143,22 @@ func _want_redraw() -> void:
 	if _draw_age % 2 == 0:
 		queue_redraw()
 
+func _on_sim_tick(delta: float) -> void:
+	## HTML updateBoss on fixed sim frames
+	_step(delta)
+
 func _physics_process(delta: float) -> void:
+	_step(delta)
+
+func _step(delta: float) -> void:
 	if GameState.state != GameState.State.PLAY:
 		return
 	# Dual stills: freeze AI / face-tracking / patterns (godot-master: presentation doesn't thrash entity)
 	if has_meta("dual_freeze") and bool(get_meta("dual_freeze")):
+		_want_redraw()
+		return
+	# HTML: if(p.dead) return — freeze live boss AI; still advance boss-death burst if already dead
+	if GameState.player_down and not dead and not hell:
 		_want_redraw()
 		return
 	# HTML Sixth Sense: bosses tick at 0.75x (slowAccB)
@@ -109,8 +171,20 @@ func _physics_process(delta: float) -> void:
 	var pf: Rect2 = Config.playfield()
 
 	if intro > 0.0:
-		intro -= delta * FRAME
+		# HTML: ease toward ty while monologue holds intro open
 		position.y += (mty - position.y) * 0.06
+		if intro_dlg:
+			# When dialog finishes (or speedrun skipped it), open the fight
+			var dlg_open := StageFlow != null and StageFlow.dialog != null
+			if not dlg_open:
+				intro = 0.0
+				intro_dlg = false
+				_clear_wave_mobs()
+		else:
+			intro -= delta * FRAME
+			if intro <= 0.0:
+				intro = 0.0
+				_clear_wave_mobs()
 		_want_redraw()
 		return
 
@@ -169,15 +243,37 @@ func _physics_process(delta: float) -> void:
 	position.x = clampf(position.x, pf.position.x + 40, pf.end.x - 40)
 	position.y = clampf(position.y, pf.position.y + 40, pf.end.y - 80)
 
-	# body collision shove
-	if p:
+	# HTML boss body shove: resolve overlap + one soft knock per contact cycle
+	if p and not bool(p.get("dead")):
 		var dp := p.global_position.distance_to(global_position)
 		var near := radius + 12.0
-		if dp < near and dp > 0.01:
-			var nrm := (p.global_position - global_position) / dp
-			p.global_position += nrm * (near - dp)
+		if dp < near:
+			var nrm := (p.global_position - global_position) / dp if dp > 0.01 else Vector2(0, -1)
+			var push := near - dp
+			p.global_position += nrm * push
 			p.global_position.x = clampf(p.global_position.x, pf.position.x + 8, pf.end.x - 8)
 			p.global_position.y = clampf(p.global_position.y, pf.position.y + 8, pf.end.y - 8)
+			# HTML: if(p.knock<=0){ p.vx=nx*4.5; p.vy=ny*4.5; p.knock=6; sfx once }
+			var p_knock := float(p.get("knock")) if p.get("knock") != null else 0.0
+			if p_knock <= 0.0:
+				if "velocity" in p:
+					p.velocity = nrm * 4.5 * FRAME
+				if "knock" in p:
+					p.knock = 6.0
+				if not _push:
+					_push = true
+					if AudioBus:
+						AudioBus.sfx("hit")
+					if CombatHelpers:
+						var bcol := str(data.get("color", "#ffd27a"))
+						for i in range(3):
+							CombatHelpers.particles.append({
+								"x": p.global_position.x, "y": p.global_position.y,
+								"vx": nrm.x * 2.4, "vy": nrm.y * 2.4,
+								"life": 12.0, "c": bcol,
+							})
+		else:
+			_push = false
 
 	var bvx := position.x - px
 	var bvy := position.y - py
@@ -199,6 +295,10 @@ func _physics_process(delta: float) -> void:
 		_boss_special(cx, cy, p)
 	else:
 		_patterns(s, ph, hm, cx, cy, p)
+
+	# HTML updateBoss: if(b.t%24===0) sfx('shoot') — cadence pulse while boss is live
+	if int(t) % 24 == 0 and AudioBus:
+		AudioBus.sfx("shoot")
 
 	# HTML: special at 45% HP — flashMsg, taunt dialog, bullet cancel, particles
 	if not special_used and not twin and hp <= max_hp * 0.45:
@@ -457,9 +557,12 @@ func _twin_swap(other: String, death_handoff: bool = false) -> void:
 		bullet_pool.clear_enemy()
 	var pf: Rect2 = Config.playfield()
 	if death_handoff:
-		# HTML death handoff: swapCd 480+rand*180, flash 14, win sfx, RISES banner
+		# HTML death handoff: swapCd 480+rand*180, flash 14, win sfx, RISES banner,
+		# white burst, legion dialog, new roam target
 		swap_cd = 480.0 + float(randi() % 180)
 		flash = 14.0
+		mtx = pf.position.x + 55.0 + randf() * (pf.size.x - 110.0)
+		mty = pf.position.y + 55.0 + randf() * (pf.size.y - 135.0)
 		if AudioBus:
 			AudioBus.sfx("win")
 		if CombatHelpers:
@@ -471,8 +574,14 @@ func _twin_swap(other: String, death_handoff: bool = false) -> void:
 				CombatHelpers.particles.append({
 					"x": global_position.x, "y": global_position.y,
 					"vx": (randf() - 0.5) * 10.0, "vy": (randf() - 0.5) * 10.0,
-					"life": 34.0, "c": "#ff6ec7",
+					"life": 34.0, "c": "#fff",
 				})
+		# HTML: if(!dialog) startDialog([legion lines], b.data)
+		if StageFlow and StageFlow.get("dialog") == null and StageFlow.has_method("start_dialog"):
+			StageFlow.start_dialog([
+				{"w": 0, "t": "One of us falls — the other pulls the strings. WE ARE LEGION."},
+				{"w": 1, "t": "“Legion.” There are two of you. With the same face."},
+			], data if data is Dictionary else {})
 	else:
 		# HTML twinSwap: swapCd 420+rand*240, flash 10, card sfx, takes-the-strings + taunt
 		swap_cd = 420.0 + float(randi() % 240)
@@ -482,21 +591,53 @@ func _twin_swap(other: String, death_handoff: bool = false) -> void:
 		if StageFlow:
 			StageFlow.twin_swap(self)
 
+func _clear_wave_mobs() -> void:
+	## HTML clearWaveMobs — burst leftover wave enemies + cancel their bullets when monologue ends
+	var tree := get_tree()
+	if tree == null:
+		return
+	for e in tree.get_nodes_in_group("enemies"):
+		if not is_instance_valid(e) or e == self or e.is_in_group("bosses"):
+			continue
+		var ex: float = 0.0
+		var ey: float = 0.0
+		if e is Node2D:
+			var n2: Node2D = e as Node2D
+			ex = n2.global_position.x
+			ey = n2.global_position.y
+		var icy: bool = false
+		if e.get("icy") != null:
+			icy = bool(e.get("icy"))
+		if CombatHelpers:
+			CombatHelpers.burst(ex, ey, "#a0e0ff" if icy else "#ffd27a")
+		if GameState:
+			var sm: float = 1.0
+			if CombatHelpers:
+				sm = float(CombatHelpers.score_mult())
+			GameState.add_score(int(50.0 * sm))
+		e.queue_free()
+	if bullet_pool and bullet_pool.has_method("clear_enemy"):
+		bullet_pool.clear_enemy()
+
 func take_damage(amount: float, opts: Dictionary = {}) -> void:
-	## amount is raw shot dmg; opts may include voidbolt (already-scaled path from Bullet preferred)
+	## HTML: only *player shots* use bossDmgMul*bossWepMul.
+	## Bomb / melee / specials / dash apply raw HP chips (no shot muls).
 	if intro > 0.0 or dead:
 		return
 	var dmg := amount
-	# If caller already scaled (opts.pre_scaled), use raw amount; else apply HTML muls here
-	if not bool(opts.get("pre_scaled", false)):
+	if bool(opts.get("pre_scaled", false)):
+		# Bullet path already applied scale_boss_shot_damage
+		dmg = amount
+	elif bool(opts.get("apply_shot_muls", false)):
 		var is_vb := bool(opts.get("voidbolt", false))
 		var wep := str(opts.get("weapon", GameState.current_weapon if GameState else ""))
 		if CombatHelpers and CombatHelpers.has_method("scale_boss_shot_damage"):
 			dmg = CombatHelpers.scale_boss_shot_damage(amount, is_vb, wep)
 		else:
 			dmg = amount * _boss_dmg_mul() * (1.0 if is_vb else _boss_wep_mul())
+	# else: raw amount (bomb 9% maxhp, melee dmg, specials, dash chips)
 	hp -= dmg
-	flash = 3.0
+	flash = maxf(flash, 3.0)
 	if twin:
 		tw[active_twin]["hp"] = hp
 	if hp <= 0.0:
@@ -543,6 +684,7 @@ func _on_hp_zero() -> void:
 		bullet_pool.clear_enemy()
 	if AudioBus:
 		AudioBus.sfx("win")
+	# HTML: unlockEmblem + estats only — rewards are loot rain on deadT===1, not free life/bomb/score
 	ProgressStore.estats_add("bosses", 1)
 	if ProgressStore.estats.get("bosses", 0) >= 1:
 		ProgressStore.unlock_emblem("boss_first")
@@ -550,10 +692,6 @@ func _on_hp_zero() -> void:
 		ProgressStore.unlock_emblem("boss_hunter")
 	if portrait == "bogdanoff":
 		ProgressStore.unlock_emblem("bog_slayer")
-	GameState.add_score(int(5000 * GameState.score_mul()))
-	# HTML grants loot rain (not a flat power+1); loot pickups apply via add_power/fullpower
-	GameState.lives = mini(DataRegistry.max_lives(), GameState.lives + 1)
-	GameState.bombs = mini(DataRegistry.max_bombs(), GameState.bombs + 1)
 	# HTML: wynn → startWynnHell immediately; else optional victory monologue
 	if portrait == "wynn":
 		start_wynn_hell()

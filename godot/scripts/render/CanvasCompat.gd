@@ -109,8 +109,18 @@ class CanvasGradient:
 		return sample(0.5)
 
 var node: CanvasItem
+## WorldDraw additive children — HTML GCO lighter via CanvasItemMaterial ADD.
+## add_back sits under BobinaPass. add_front (add_target by default) sits over her.
+var add_target: CanvasItem = null
+var add_front: CanvasItem = null
+var add_back: CanvasItem = null
+## Source-over draws that must cover a lighter stroke (melee weapon over its crescent).
+var cover_item: CanvasItem = null
+var _use_cover: bool = false
 var _fill: Color = Color.WHITE
 var _stroke: Color = Color.WHITE
+var _fill_src = null  # last fill_style arg (skip reparse)
+var _stroke_src = null
 var _fill_grad = null  # CanvasGradient or null
 var _lw: float = 1.0
 var _alpha: float = 1.0
@@ -122,6 +132,8 @@ var _font_bank = null
 var _cached_font: Font = null
 var _cached_font_key: String = ""
 var _align: String = "left"
+## HTML textBaseline. Godot draw_string is the baseline. Default stays alphabetic.
+var _baseline: String = "alphabetic"
 var _path: PackedVector2Array = PackedVector2Array()
 ## Completed subpaths (HTML moveTo starts a new subpath — no connecting stroke)
 var _subpaths: Array = []
@@ -130,6 +142,8 @@ var _stack: Array = []
 var _xform: Transform2D = Transform2D.IDENTITY
 var _shadow_col: Color = Color(0,0,0,0)
 var _shadow_blur: float = 0.0
+## Baked lotus teardrop (shadow included). Shared so the first frame of a spray does not hitch.
+static var _shared_lotus: ImageTexture
 ## HTML globalCompositeOperation — lighter/screen boost alpha; multiply darkens
 var _gco: String = "source-over"
 ## HTML clip region: {} = none; {kind:"rect"|"circle"|"poly", ...} in world (post-xform) space
@@ -141,11 +155,41 @@ var _last_full_ellipse: Dictionary = {}
 ## All full circles / ellipses in the current path (Bobina ears, sleeves, shoes, blush)
 var _full_arcs: Array = []
 var _full_ellipses: Array = []
+## Last round_rect in local space — native 3-rect+4-circle fill (HUD chips)
+var _rr: Dictionary = {}
 
 func bind(n: CanvasItem) -> void:
 	node = n
+	# Pay the one-time petal raster here, not on the first lotus volley.
+	_lotus_texture()
 
 func begin_frame() -> void:
+	var seen: Array = []
+	for t in [add_front, add_back, add_target, cover_item]:
+		if t != null and is_instance_valid(t) and not seen.has(t):
+			seen.append(t)
+			RenderingServer.canvas_item_clear(t.get_canvas_item())
+	if add_front != null and is_instance_valid(add_front):
+		add_target = add_front
+	_use_cover = false
+
+func set_draw_cover(on: bool) -> void:
+	## Route source-over draws onto cover_item (above AddLayer) until turned off.
+	_use_cover = on and cover_item != null and is_instance_valid(cover_item)
+
+func _rs_rid() -> RID:
+	if _use_cover and cover_item != null and is_instance_valid(cover_item):
+		return cover_item.get_canvas_item()
+	if _should_add():
+		return _add_rid()
+	return RID()
+
+func set_add_behind(behind: bool) -> void:
+	## Pre-Bobina lighter (radiance, dash comet, power aura) must composite under her.
+	if behind and add_back != null and is_instance_valid(add_back):
+		add_target = add_back
+	elif add_front != null and is_instance_valid(add_front):
+		add_target = add_front
 	_path = PackedVector2Array()
 	_subpaths.clear()
 	_stack.clear()
@@ -157,6 +201,7 @@ func begin_frame() -> void:
 	_last_full_ellipse = {}
 	_full_arcs.clear()
 	_full_ellipses.clear()
+	_rr = {}
 	# Reset shadow — leaked gold boss-portrait shadows were neon-spoking ambience strokes
 	_shadow_col = Color(0, 0, 0, 0)
 	_shadow_blur = 0.0
@@ -167,18 +212,10 @@ func _c(col: Color) -> Color:
 	# Approximate Canvas GCO on Godot CanvasItem (no true blend modes mid-draw)
 	match _gco:
 		"lighter", "screen", "plus-lighter":
-			# Additive-ish on dark bg. Never floor alpha — a +0.08 floor turned
-			# HTML faint map-bleed (α≈0.03–0.09) into opaque purple mud.
-			if c.a < 0.15:
-				c.a = minf(1.0, c.a * 1.12)
-				c.r = minf(1.0, c.r * 1.04)
-				c.g = minf(1.0, c.g * 1.04)
-				c.b = minf(1.0, c.b * 1.04)
-			else:
-				c.a = minf(1.0, c.a * 1.22 + 0.02)
-				c.r = minf(1.0, c.r * 1.06 + 0.02)
-				c.g = minf(1.0, c.g * 1.06 + 0.02)
-				c.b = minf(1.0, c.b * 1.06 + 0.02)
+			# HTML lighter is additive. CanvasItem cannot switch blend mid-_draw, so
+			# we keep source-over and do NOT boost alpha — extra lift stacked the
+			# soap-bubble rings into opaque mud (S4).
+			pass
 		"multiply", "darken":
 			c.a = minf(1.0, c.a * 0.85)
 			c.r *= 0.92
@@ -198,6 +235,9 @@ func _parse_color(c) -> Color:
 
 func fill_style(c) -> void:
 	## Accept solid color OR CanvasGradient (HTML fillStyle = gradient)
+	if not (c is CanvasGradient) and _fill_grad == null and _fill_src != null and typeof(c) == typeof(_fill_src) and c == _fill_src:
+		return
+	_fill_src = c
 	if c is CanvasGradient:
 		_fill_grad = c
 		_fill = c.mid_color()
@@ -223,6 +263,9 @@ func fill_style(c) -> void:
 
 func stroke_style(c) -> void:
 	## Solid stroke; gradients sample mid color (HTML strokeStyle with gradient is rare)
+	if not (c is CanvasGradient) and _stroke_src != null and typeof(c) == typeof(_stroke_src) and c == _stroke_src:
+		return
+	_stroke_src = c
 	if c is CanvasGradient:
 		_stroke = c.mid_color()
 		return
@@ -233,13 +276,14 @@ func line_width(w: float) -> void:
 
 func _effective_lw() -> float:
 	## HTML Canvas2D: lineWidth is in user space and scales fully with the current CTM.
-	## (Earlier soft-cap at ~2.1× made outfit-menu smile lids too thin → neon gold irises.)
+	## Outfit menu is ×4.7 — a 0.96 haircut left smile lids thin (gold iris “neon”).
+	## Play (×1) keeps a tiny AA shave; large CTM uses HTML 1:1.
 	var sc := _xform.get_scale()
 	var m := (absf(sc.x) + absf(sc.y)) * 0.5
 	if m < 0.001:
 		m = 1.0
-	# Slight under-weight for Godot polyline AA bulk vs HTML canvas strokes
-	return maxf(0.35, _lw * m * 0.96)
+	var hair := 0.96 if m < 2.0 else 1.0
+	return maxf(0.35, _lw * m * hair)
 
 func global_alpha(a: float) -> void:
 	_alpha = a
@@ -271,10 +315,12 @@ func font(f) -> void:
 	_cached_font_key = ""
 	if _font_regex == null:
 		_font_regex = RegEx.new()
-		_font_regex.compile("(\\d+)px")
+		# Include the fraction. "(\\d+)px" matched the "5px" inside "8.5px".
+		_font_regex.compile("(\\d+(?:\\.\\d+)?)px")
 	var r := _font_regex.search(s)
 	if r:
-		_font_size = int(r.get_string(1))
+		# Godot draw sizes are ints. 8.5 → 9, nearer than truncating to 8.
+		_font_size = maxi(1, int(round(float(r.get_string(1)))))
 
 func _active_font() -> Font:
 	## Cached FontBank pick — avoid get_node every fill_text
@@ -299,8 +345,19 @@ func _active_font() -> Font:
 func text_align(a) -> void:
 	_align = str(a).replace("'","").replace('"','')
 
-func text_baseline(_b) -> void:
-	pass
+func text_baseline(b) -> void:
+	_baseline = str(b).to_lower().replace("'", "").replace('"', "")
+
+func _apply_baseline(f: Font, p: Vector2, sz: int) -> Vector2:
+	## middle: em-box center on the requested y (drawItem glyphs).
+	## alphabetic keeps the existing 0.15em lift used by the rest of the UI.
+	if _baseline == "middle" or _baseline == "central":
+		var asc := float(f.get_ascent(sz))
+		var desc := float(f.get_descent(sz))
+		p.y += (asc - desc) * 0.5
+		return p
+	p.y -= float(sz) * 0.15
+	return p
 
 func line_join(_j) -> void:
 	pass
@@ -312,6 +369,121 @@ func global_composite_operation(op) -> void:
 	## HTML globalCompositeOperation — stored; applied in _c() color path
 	_gco = str(op if op != null else "source-over").to_lower()
 
+func _should_add() -> bool:
+	return add_target != null and is_instance_valid(add_target) and (
+		_gco == "lighter" or _gco == "screen" or _gco == "plus-lighter"
+	)
+
+func _add_rid() -> RID:
+	return add_target.get_canvas_item()
+
+func _ci_circle(c: Vector2, r: float, col: Color) -> void:
+	if r < 0.05:
+		return
+	var rid := _rs_rid()
+	if rid.is_valid():
+		RenderingServer.canvas_item_add_circle(rid, c, r, col)
+		return
+	if node:
+		node.draw_circle(c, r, col)
+
+func _ci_tri_cols(a: Vector2, b: Vector2, c: Vector2, ca: Color, cb: Color, cc: Color) -> void:
+	var pts := PackedVector2Array([a, b, c])
+	var cols := PackedColorArray([ca, cb, cc])
+	var rid := _rs_rid()
+	if rid.is_valid():
+		RenderingServer.canvas_item_add_polygon(rid, pts, cols)
+		return
+	if node:
+		node.draw_polygon(pts, cols)
+
+func _ci_string(f: Font, p: Vector2, text: String, sz: int, col: Color) -> void:
+	if f == null:
+		return
+	var rid := _rs_rid()
+	if rid.is_valid():
+		f.draw_string(rid, p, text, HORIZONTAL_ALIGNMENT_LEFT, -1, sz, col)
+		return
+	if node:
+		node.draw_string(f, p, text, HORIZONTAL_ALIGNMENT_LEFT, -1, sz, col)
+
+func _ci_tex_rect(tex: Texture2D, dest: Rect2, col: Color = Color.WHITE) -> void:
+	if tex == null:
+		return
+	var rid := _rs_rid()
+	if rid.is_valid():
+		RenderingServer.canvas_item_add_texture_rect(rid, dest, tex.get_rid(), false, col)
+		return
+	if node:
+		node.draw_texture_rect(tex, dest, false, col)
+
+func _ci_tex_rect_region(tex: Texture2D, dest: Rect2, src: Rect2, col: Color = Color.WHITE) -> void:
+	if tex == null:
+		return
+	var rid := _rs_rid()
+	if rid.is_valid():
+		RenderingServer.canvas_item_add_texture_rect_region(rid, dest, tex.get_rid(), src, col)
+		return
+	if node:
+		node.draw_texture_rect_region(tex, dest, src)
+
+func _ci_tex_poly(pts: PackedVector2Array, cols: PackedColorArray, uvs: PackedVector2Array, tex: Texture2D) -> void:
+	if tex == null or pts.size() < 3:
+		return
+	var rid := _rs_rid()
+	if rid.is_valid():
+		RenderingServer.canvas_item_add_polygon(rid, pts, cols, uvs, tex.get_rid())
+		return
+	if node:
+		node.draw_polygon(pts, cols, uvs, tex)
+
+func _ci_polyline(pts: PackedVector2Array, col: Color, width: float) -> void:
+	if pts.size() < 2:
+		return
+	var rid := _rs_rid()
+	if rid.is_valid():
+		var cols := PackedColorArray()
+		cols.resize(pts.size())
+		for i in pts.size():
+			cols[i] = col
+		RenderingServer.canvas_item_add_polyline(rid, pts, cols, width, true)
+		return
+	if node:
+		node.draw_polyline(pts, col, width, true)
+
+func _ci_rect(r: Rect2, col: Color, filled: bool = true, width: float = -1.0) -> void:
+	var rid := _rs_rid()
+	if rid.is_valid():
+		if filled:
+			RenderingServer.canvas_item_add_rect(rid, r, col)
+		else:
+			RenderingServer.canvas_item_add_rect(rid, r, col)
+		return
+	if node:
+		if filled:
+			node.draw_rect(r, col, true)
+		else:
+			node.draw_rect(r, col, false, width)
+
+func _ci_xform(origin: Vector2, rot: float, scl: Vector2) -> void:
+	var rid := _rs_rid()
+	if rid.is_valid():
+		var xf := Transform2D(rot, origin)
+		xf.x *= scl.x
+		xf.y *= scl.y
+		RenderingServer.canvas_item_add_set_transform(rid, xf)
+		return
+	if node:
+		node.draw_set_transform(origin, rot, scl)
+
+func _ci_xform_reset() -> void:
+	var rid := _rs_rid()
+	if rid.is_valid():
+		RenderingServer.canvas_item_add_set_transform(rid, Transform2D.IDENTITY)
+		return
+	if node:
+		node.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+
 func set_line_dash(_segments = []) -> void:
 	# CanvasItem polyline dash not fully supported — no-op (solid stroke)
 	pass
@@ -322,6 +494,7 @@ func save() -> void:
 	_stack.append({
 		"fill": _fill, "stroke": _stroke, "lw": _lw, "alpha": _alpha,
 		"xform": _xform, "font": _font_size, "font_css": _font_css, "align": _align,
+		"baseline": _baseline,
 		"fill_grad": _fill_grad, "gco": _gco, "clip": _clip.duplicate(true),
 		"sh_r": _shadow_col.r, "sh_g": _shadow_col.g, "sh_b": _shadow_col.b, "sh_a": _shadow_col.a,
 		"shadow_blur": _shadow_blur,
@@ -341,6 +514,7 @@ func restore() -> void:
 		_font_css = str(s.font_css)
 		_cached_font_key = ""
 	_align = s.align
+	_baseline = str(s.get("baseline", "alphabetic"))
 	_fill_grad = s.get("fill_grad", null)
 	_gco = str(s.get("gco", "source-over"))
 	_clip = s.get("clip", {})
@@ -375,6 +549,7 @@ func begin_path() -> void:
 	_last_full_ellipse = {}
 	_full_arcs.clear()
 	_full_ellipses.clear()
+	_rr = {}
 
 func close_path() -> void:
 	_path_closed = true
@@ -414,9 +589,15 @@ func arc(x: float, y: float, r: float, a0: float, a1: float, ccw: bool = false) 
 		da += TAU
 	# Track full circles for clip() + multi-disc fill (Bobina ears / blush / hands)
 	if absf(da) >= TAU * 0.92:
-		var c_world := _xform * Vector2(x, y)
-		var edge := _xform * (Vector2(x, y) + Vector2(r, 0))
-		var info := {"c": c_world, "r": c_world.distance_to(edge)}
+		var c_local := Vector2(x, y)
+		var c_world := _xform * c_local
+		var edge := _xform * (c_local + Vector2(r, 0))
+		var info := {
+			"c": c_world,
+			"r": c_world.distance_to(edge),
+			"c_local": c_local,
+			"r_local": float(r),
+		}
 		_last_full_arc = info
 		_full_arcs.append(info)
 	for i in range(steps + 1):
@@ -497,15 +678,16 @@ func round_rect(x, y, w, h, r) -> void:
 	if rf <= 0.05 or wf <= 0.05 or hf <= 0.05:
 		rect(xf, yf, maxf(wf, 0.05), maxf(hf, 0.05))
 		return
-	# Pill / fully-rounded: edge length → 0 when w≈2r or h≈2r (Red Death 4×18 r=2).
-	# Zero-length edges make ear-clip triangulation fail (Invalid polygon spam).
-	# Fall back to plain rect path (looks fine at bolt scale; fill_rect used for cores).
+	# Pill (Red Death 4×18 r=2, gatling 3.2×16 r=2): a zero-length edge breaks ear-clip.
+	# Native 3-rect + corner discs still draws a capsule when one axis is 2r.
 	var flat_w := wf - 2.0 * rf
 	var flat_h := hf - 2.0 * rf
 	if flat_w < 0.05 or flat_h < 0.05:
-		rect(xf, yf, wf, hf)
+		begin_path()
+		_rr = {"x": xf, "y": yf, "w": wf, "h": hf, "r": rf}
 		return
 	begin_path()
+	_rr = {"x": xf, "y": yf, "w": wf, "h": hf, "r": rf}
 	move_to(xf + rf, yf)
 	line_to(xf + wf - rf, yf)
 	_arc_corner(xf + wf - rf, yf + rf, rf, -PI / 2.0, 0.0)
@@ -516,6 +698,64 @@ func round_rect(x, y, w, h, r) -> void:
 	line_to(xf, yf + rf)
 	_arc_corner(xf + rf, yf + rf, rf, PI, PI * 1.5)
 	close_path()
+
+func _fill_rr_native(info: Dictionary) -> void:
+	## Axis-aligned round-rect: 3 rects + 4 corner discs. HUD chips call this every frame.
+	if node == null:
+		return
+	var col := _c(_fill)
+	if _shadow_blur > 0.05 and _shadow_col.a > 0.001:
+		var saved_blur := _shadow_blur
+		var saved_col := _shadow_col
+		_shadow_blur = 0.0
+		var grow_max := clampf(saved_blur * 0.45, 1.0, 12.0)
+		for i in range(3, 0, -1):
+			var t := float(i) / 3.0
+			var sc := saved_col
+			sc.a = saved_col.a * _alpha * 0.16 * t * t
+			_paint_rr(info, sc, grow_max * t)
+		_shadow_blur = saved_blur
+		_shadow_col = saved_col
+	_paint_rr(info, col, 0.0)
+
+func _paint_rr(info: Dictionary, col: Color, grow: float) -> void:
+	var xf := float(info.get("x", 0)) - grow
+	var yf := float(info.get("y", 0)) - grow
+	var wf := float(info.get("w", 0)) + grow * 2.0
+	var hf := float(info.get("h", 0)) + grow * 2.0
+	var rf := float(info.get("r", 0)) + grow
+	var p0 := _xform * Vector2(xf, yf)
+	var p1 := _xform * Vector2(xf + wf, yf)
+	var axis := absf(p0.y - p1.y) < 0.35 and absf((_xform * Vector2(xf, yf + hf)).x - p0.x) < 0.35
+	if not axis:
+		# Rotated: fall through to triangulated path still in _path
+		_rr = {}
+		var subs := _all_subpaths()
+		for sp in subs:
+			_fill_one_subpath(sp as PackedVector2Array)
+		return
+	var origin := p0
+	var sc := _xform.get_scale()
+	var ww := wf * absf(sc.x)
+	var hh := hf * absf(sc.y)
+	var rr := rf * (absf(sc.x) + absf(sc.y)) * 0.5
+	if ww <= 0.05 or hh <= 0.05:
+		return
+	rr = minf(rr, minf(ww, hh) * 0.5)
+	var r := Rect2(origin, Vector2(ww, hh)).abs()
+	r = _clip_rect(r) if has_method("_clip_rect") else r
+	if r.size.x <= 0.0 or r.size.y <= 0.0:
+		return
+	var shaft_w := r.size.x - 2.0 * rr
+	var shaft_h := r.size.y - 2.0 * rr
+	if shaft_w > 0.05:
+		_ci_rect(Rect2(r.position.x + rr, r.position.y, shaft_w, r.size.y), col, true)
+	if shaft_h > 0.05:
+		_ci_rect(Rect2(r.position.x, r.position.y + rr, r.size.x, shaft_h), col, true)
+	_ci_circle(Vector2(r.position.x + rr, r.position.y + rr), rr, col)
+	_ci_circle(Vector2(r.position.x + r.size.x - rr, r.position.y + rr), rr, col)
+	_ci_circle(Vector2(r.position.x + rr, r.position.y + r.size.y - rr), rr, col)
+	_ci_circle(Vector2(r.position.x + r.size.x - rr, r.position.y + r.size.y - rr), rr, col)
 
 func _arc_corner(cx: float, cy: float, r: float, a0: float, a1: float) -> void:
 	var steps := 8
@@ -532,6 +772,9 @@ func fill() -> void:
 	## Full-circle / multi-disc paths (ears, sleeves, shoes, blush) use native draw_circle.
 	if node == null:
 		return
+	if _fill_grad == null and _clip.is_empty() and not _rr.is_empty() and _full_arcs.is_empty() and _full_ellipses.is_empty():
+		_fill_rr_native(_rr)
+		return
 	var subs := _all_subpaths()
 	var total_pts := 0
 	for sp in subs:
@@ -546,8 +789,19 @@ func fill() -> void:
 			var r: float = float(a.get("r", 0.0))
 			if r > 0.05 and _point_in_clip(c):
 				_draw_shadow_circle(c, r, col_c)
-				node.draw_circle(c, r, col_c)
+				_ci_circle(c, r, col_c)
 		return
+	# One gradient disc (clear-gate hut glow). Rim fans sample only the outer stop.
+	if _fill_grad != null and _full_ellipses.is_empty() and _full_arcs.size() == 1 and _path_is_only_full_arcs(total_pts):
+		var only = _full_arcs[0]
+		var disc := {
+			"c_local": only.get("c_local", Vector2.ZERO),
+			"rx_local": float(only.get("r_local", only.get("r", 0.0))),
+			"ry_local": float(only.get("r_local", only.get("r", 0.0))),
+			"rot_local": 0.0,
+		}
+		if _fill_radial_ellipse_if_concentric(disc):
+			return
 	# Multi / single full ellipses (sleeves, shoes, iris, face) — solid or gradient
 	if _full_ellipses.size() >= 1 and _path_is_only_full_ellipses(total_pts):
 		if _fill_grad == null:
@@ -558,9 +812,9 @@ func fill() -> void:
 				var ery: float = float(e.get("ry", 0.0))
 				var erot: float = float(e.get("rot", 0.0))
 				if erx > 0.05 and ery > 0.05 and _point_in_clip(ec):
-					node.draw_set_transform(ec, erot, Vector2(erx, ery))
-					node.draw_circle(Vector2.ZERO, 1.0, col_e)
-					node.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+					_ci_xform(ec, erot, Vector2(erx, ery))
+					_ci_circle(Vector2.ZERO, 1.0, col_e)
+					_ci_xform_reset()
 			return
 		# Gradient: only first full ellipse (Bobina single iris per fill call)
 		_fill_ellipse_gradient(_full_ellipses[0] if _full_ellipses.size() else _last_full_ellipse)
@@ -606,7 +860,7 @@ func _fill_one_subpath(src: PackedVector2Array) -> void:
 		if r > 0.05 and _point_in_clip(c):
 			var col_c := _c(_fill)
 			_draw_shadow_circle(c, r, col_c)
-			node.draw_circle(c, r, col_c)
+			_ci_circle(c, r, col_c)
 			return
 	# Full ellipse (portal / honey badger body / Bobina eyes) — solid or gradient
 	if not _last_full_ellipse.is_empty() and pts.size() >= 16 and _full_ellipses.size() <= 1:
@@ -617,9 +871,9 @@ func _fill_one_subpath(src: PackedVector2Array) -> void:
 		if erx > 0.05 and ery > 0.05 and _point_in_clip(ec):
 			if _fill_grad == null:
 				var col_e := _c(_fill)
-				node.draw_set_transform(ec, erot, Vector2(erx, ery))
-				node.draw_circle(Vector2.ZERO, 1.0, col_e)
-				node.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+				_ci_xform(ec, erot, Vector2(erx, ery))
+				_ci_circle(Vector2.ZERO, 1.0, col_e)
+				_ci_xform_reset()
 				return
 			_fill_ellipse_gradient(_last_full_ellipse)
 			return
@@ -649,6 +903,8 @@ func _fill_ellipse_gradient(info: Dictionary) -> void:
 	var rotf: float = float(info.get("rot_local", 0.0))
 	if rxf < 0.05 or ryf < 0.05:
 		return
+	if _fill_radial_ellipse_if_concentric(info):
+		return
 	var g: CanvasGradient = _fill_grad
 	var axis := Vector2(g.x1 - g.x0, g.y1 - g.y0)
 	var vertical := absf(axis.x) < absf(axis.y) * 0.5 or absf(axis.x) < 0.001
@@ -671,9 +927,9 @@ func _fill_ellipse_gradient(info: Dictionary) -> void:
 			var wry := ec.distance_to(ey)
 			if wrx < 0.2 or wry < 0.2:
 				continue
-			node.draw_set_transform(ec, rotf + _xform.get_rotation(), Vector2(wrx, wry))
-			node.draw_circle(Vector2.ZERO, 1.0, col)
-			node.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+			_ci_xform(ec, rotf + _xform.get_rotation(), Vector2(wrx, wry))
+			_ci_circle(Vector2.ZERO, 1.0, col)
+			_ci_xform_reset()
 		return
 	var bands := 16
 	var cs := cos(rotf)
@@ -735,11 +991,65 @@ func _fill_ellipse_gradient(info: Dictionary) -> void:
 				if wpts.size() >= 4:
 					_draw_tri(wpts[0], wpts[2], wpts[3], col)
 
+func _fill_radial_ellipse_if_concentric(info: Dictionary) -> bool:
+	## Same-center Canvas radial. Vertical bands put every vertex on the rim, so
+	## the clear-gate void filled with the outer stop and the hole never went dark.
+	if _fill_grad == null or _fill_grad.kind != "radial":
+		return false
+	var g: CanvasGradient = _fill_grad
+	var axis := Vector2(g.x1 - g.x0, g.y1 - g.y0)
+	if axis.length_squared() >= 0.25:
+		return false
+	var c_local: Vector2 = info.get("c_local", Vector2.ZERO)
+	var rxf: float = float(info.get("rx_local", info.get("rx", 0.0)))
+	var ryf: float = float(info.get("ry_local", info.get("ry", 0.0)))
+	var rotf: float = float(info.get("rot_local", 0.0))
+	if rxf < 0.05 or ryf < 0.05:
+		return false
+	var saved_grad = _fill_grad
+	_fill_grad = null
+	var rings := 12
+	var segs := 20
+	var cs := cos(rotf)
+	var sn := sin(rotf)
+	var center_l := _ell_pt(c_local, rxf, ryf, cs, sn, 0.0, 0.0)
+	var center_c := _c(_sample_grad_at_local(center_l))
+	var center_w := _xform * center_l
+	for i in range(rings):
+		var u0 := float(i) / float(rings)
+		var u1 := float(i + 1) / float(rings)
+		for s in range(segs):
+			var a0 := TAU * float(s) / float(segs)
+			var a1 := TAU * float(s + 1) / float(segs)
+			var l01 := _ell_pt(c_local, rxf, ryf, cs, sn, u1, a0)
+			var l11 := _ell_pt(c_local, rxf, ryf, cs, sn, u1, a1)
+			var c01 := _c(_sample_grad_at_local(l01))
+			var c11 := _c(_sample_grad_at_local(l11))
+			var w01 := _xform * l01
+			var w11 := _xform * l11
+			if i == 0:
+				_ci_tri_cols(center_w, w11, w01, center_c, c11, c01)
+			else:
+				var l00 := _ell_pt(c_local, rxf, ryf, cs, sn, u0, a0)
+				var l10 := _ell_pt(c_local, rxf, ryf, cs, sn, u0, a1)
+				var c00 := _c(_sample_grad_at_local(l00))
+				var c10 := _c(_sample_grad_at_local(l10))
+				var w00 := _xform * l00
+				var w10 := _xform * l10
+				_ci_tri_cols(w00, w10, w11, c00, c10, c11)
+				_ci_tri_cols(w00, w11, w01, c00, c11, c01)
+	_fill_grad = saved_grad
+	return true
+
+func _ell_pt(c: Vector2, rx: float, ry: float, cs: float, sn: float, u: float, ang: float) -> Vector2:
+	var lx := cos(ang) * rx * u
+	var ly := sin(ang) * ry * u
+	return c + Vector2(lx * cs - ly * sn, lx * sn + ly * cs)
+
 func _fill_triangulated_gradient(poly: PackedVector2Array) -> void:
-	## Fan triangles, each colored by gradient at centroid (local space).
+	## Fan triangles with per-vertex gradient samples (HTML interpolates).
 	if node == null or poly.size() < 3:
 		return
-	var inv := _xform.affine_inverse()
 	var c0: Vector2 = poly[0]
 	for si in range(1, poly.size() - 1):
 		var a: Vector2 = c0
@@ -751,10 +1061,7 @@ func _fill_triangulated_gradient(poly: PackedVector2Array) -> void:
 		var area2 := absf((b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y))
 		if area2 < 0.5:
 			continue
-		var centroid := (a + b + c) / 3.0
-		var local := inv * centroid
-		var col := _c(_sample_grad_at_local(local))
-		node.draw_colored_polygon(PackedVector2Array([a, b, c]), col)
+		_draw_tri(a, b, c, _fill)
 
 func _is_path_full_circle(pts: PackedVector2Array) -> bool:
 	## True when path is a closed disc (many points near constant radius from center).
@@ -800,7 +1107,7 @@ func _draw_shadow_circle(c: Vector2, r: float, col: Color) -> void:
 		var sc := _shadow_col
 		sc.a = base_a * 0.12 * t
 		var o := _shadow_blur * 0.12 * t
-		node.draw_circle(c + Vector2(o * 0.25, o * 0.35), r + o, sc)
+		_ci_circle(c + Vector2(o * 0.25, o * 0.35), r + o, sc)
 
 func _closed_path_pts(src: PackedVector2Array) -> PackedVector2Array:
 	var pts := _dedupe_path(src)
@@ -817,9 +1124,6 @@ func _fill_triangulated(poly: PackedVector2Array, col: Color) -> void:
 	_fill_ear_clip(poly, col)
 
 func _draw_tri(a: Vector2, b: Vector2, c: Vector2, col: Color) -> void:
-	var fill_col := col
-	if _fill_grad != null:
-		fill_col = _c(_sample_grad_at_world((a + b + c) / 3.0))
 	# Skip degenerate / collinear (Godot draw_colored_polygon: "Invalid polygon data")
 	if not is_finite(a.x) or not is_finite(a.y) or not is_finite(b.x) or not is_finite(b.y) or not is_finite(c.x) or not is_finite(c.y):
 		return
@@ -833,7 +1137,14 @@ func _draw_tri(a: Vector2, b: Vector2, c: Vector2, col: Color) -> void:
 	var max_e2 := maxf(ab2, maxf(bc2, ca2))
 	if absf(cross_z) < 0.5 or (max_e2 > 1e-6 and absf(cross_z) * absf(cross_z) < max_e2 * 1e-6):
 		return
-	node.draw_colored_polygon(PackedVector2Array([a, b, c]), fill_col)
+	if _fill_grad != null:
+		# Per-vertex sample — HTML canvas interpolates; centroid bands were striped.
+		var ca := _c(_sample_grad_at_world(a))
+		var cb := _c(_sample_grad_at_world(b))
+		var cc := _c(_sample_grad_at_world(c))
+		_ci_tri_cols(a, b, c, ca, cb, cc)
+		return
+	_ci_tri_cols(a, b, c, col, col, col)
 
 func _is_convex(poly: PackedVector2Array) -> bool:
 	var n := poly.size()
@@ -949,7 +1260,7 @@ func _draw_shadow_poly(poly: PackedVector2Array, _col: Color) -> void:
 		var c0: Vector2 = shifted[i + 1]
 		var cr := absf((b0 - a0).cross(c0 - a0))
 		if cr > 0.5 and is_finite(a0.x) and is_finite(b0.x) and is_finite(c0.x):
-			node.draw_colored_polygon(PackedVector2Array([a0, b0, c0]), sc)
+			_ci_tri_cols(a0, b0, c0, sc, sc, sc)
 
 func _dedupe_path(src: PackedVector2Array) -> PackedVector2Array:
 	var out := PackedVector2Array()
@@ -992,8 +1303,42 @@ func stroke() -> void:
 				for p in pts:
 					shifted.append(p + Vector2(off * 0.2, off * 0.35))
 				if shifted.size() >= 2:
-					node.draw_polyline(shifted, sc, maxf(0.5, elw * 0.85), true)
-		node.draw_polyline(pts, col, elw, true)
+					_ci_polyline(shifted, sc, maxf(0.5, elw * 0.85))
+		_ci_polyline(pts, col, elw)
+
+func fill_circle(x, y, r) -> void:
+	## Native disc — particles / bullets skip path tessellation.
+	if node == null:
+		return
+	var c := _xform * Vector2(float(x), float(y))
+	if not _point_in_clip(c):
+		return
+	var sc := _xform.get_scale()
+	var rr := float(r) * (absf(sc.x) + absf(sc.y)) * 0.5
+	if rr < 0.05:
+		return
+	var col := _c(_fill)
+	_draw_shadow_circle(c, rr, col)
+	_ci_circle(c, rr, col)
+
+func stroke_circle(x, y, r) -> void:
+	## Native ring — enemy-shell outline without path tessellation.
+	if node == null:
+		return
+	var c := _xform * Vector2(float(x), float(y))
+	if not _point_in_clip(c):
+		return
+	var sc := _xform.get_scale()
+	var rr := float(r) * (absf(sc.x) + absf(sc.y)) * 0.5
+	if rr < 0.05:
+		return
+	var col := _c(_stroke)
+	var lw := _effective_lw()
+	var pts := PackedVector2Array()
+	for i in range(25):
+		var ang := float(i) / 24.0 * TAU
+		pts.append(c + Vector2(cos(ang), sin(ang)) * rr)
+	_ci_polyline(pts, col, lw)
 
 func fill_rect(x, y, w, h) -> void:
 	if node == null:
@@ -1001,13 +1346,119 @@ func fill_rect(x, y, w, h) -> void:
 	if _fill_grad != null:
 		_fill_rect_gradient(float(x), float(y), float(w), float(h))
 		return
+	_fill_rect_xform(float(x), float(y), float(w), float(h), _c(_fill))
+
+func _fill_rect_xform(x: float, y: float, w: float, h: float, col: Color) -> void:
+	## Transform-aware rect fill (HTML fillRect under translate/rotate).
+	## Axis-aligned fast path uses draw_rect; rotated uses clipped quads.
+	# HTML fillRect uses current shadowBlur (Red Death / optionShot laser glow).
+	if _shadow_blur > 0.05 and _shadow_col.a > 0.001:
+		# Quadratic falloff ≈ CSS shadowBlur (not 3 flat slabs)
+		var layers := 4
+		var grow_max := clampf(_shadow_blur * 0.48, 1.0, 14.0)
+		for i in range(layers, 0, -1):
+			var t := float(i) / float(layers)
+			var sc := _shadow_col
+			sc.a = _shadow_col.a * _alpha * 0.18 * t * t
+			var g := grow_max * t
+			_fill_rect_solid(x - g, y - g, w + 2.0 * g, h + 2.0 * g, sc)
+	_fill_rect_solid(x, y, w, h, col)
+
+func _fill_rect_solid(x: float, y: float, w: float, h: float, col: Color) -> void:
 	var p0 := _xform * Vector2(x, y)
-	var p1 := _xform * Vector2(x + w, y + h)
-	var r := Rect2(p0, p1 - p0).abs()
-	r = _clip_rect(r)
-	if r.size.x <= 0.0 or r.size.y <= 0.0:
+	var p1 := _xform * Vector2(x + w, y)
+	var p2 := _xform * Vector2(x + w, y + h)
+	var p3 := _xform * Vector2(x, y + h)
+	var axis := absf(p0.y - p1.y) < 0.35 and absf(p0.x - p3.x) < 0.35
+	if axis:
+		var r := Rect2(p0, p2 - p0).abs()
+		r = _clip_rect(r)
+		if r.size.x <= 0.0 or r.size.y <= 0.0:
+			return
+		_ci_rect(r, col, true)
 		return
-	node.draw_rect(r, _c(_fill), true)
+	var pts := PackedVector2Array([p0, p1, p2, p3])
+	pts = _clip_poly(pts)
+	if pts.size() < 3:
+		return
+	var saved = _fill_grad
+	_fill_grad = null
+	var c0: Vector2 = pts[0]
+	for i in range(1, pts.size() - 1):
+		_draw_tri(c0, pts[i], pts[i + 1], col)
+	_fill_grad = saved
+
+func fill_radial_trapezoid(lx0: float, y_top: float, rx0: float, lx1: float, y_bot: float, rx1: float, cols: int = 8, rows: int = 14) -> void:
+	## HTML createRadialGradient filled into a trapezoid (maid / wardrobe lamps).
+	## A 4-vertex fan interpolates only the corners and misses the hot center.
+	if node == null or _fill_grad == null:
+		return
+	var c := maxi(1, cols)
+	var rws := maxi(1, rows)
+	for ry in range(rws):
+		var u0 := float(ry) / float(rws)
+		var u1 := float(ry + 1) / float(rws)
+		var yt := lerpf(y_top, y_bot, u0)
+		var yb := lerpf(y_top, y_bot, u1)
+		var lt := lerpf(lx0, lx1, u0)
+		var rt := lerpf(rx0, rx1, u0)
+		var lb := lerpf(lx0, lx1, u1)
+		var rb := lerpf(rx0, rx1, u1)
+		for cx in range(c):
+			var v0 := float(cx) / float(c)
+			var v1 := float(cx + 1) / float(c)
+			var a := Vector2(lerpf(lt, rt, v0), yt)
+			var b := Vector2(lerpf(lt, rt, v1), yt)
+			var d := Vector2(lerpf(lb, rb, v1), yb)
+			var e := Vector2(lerpf(lb, rb, v0), yb)
+			_fill_css_radial_tri(a, b, d)
+			_fill_css_radial_tri(a, d, e)
+
+func _fill_css_radial_tri(a: Vector2, b: Vector2, c: Vector2) -> void:
+	var ca := _c(_sample_css_radial(a))
+	var cb := _c(_sample_css_radial(b))
+	var cc := _c(_sample_css_radial(c))
+	_ci_tri_cols(_xform * a, _xform * b, _xform * c, ca, cb, cc)
+
+func _sample_css_radial(local: Vector2) -> Color:
+	## Canvas createRadialGradient between two circles (offset centers included).
+	if _fill_grad == null:
+		return _fill
+	var g: CanvasGradient = _fill_grad
+	if g.kind != "radial":
+		return _sample_grad_at_local(local)
+	var c0 := Vector2(g.x0, g.y0)
+	var dc := Vector2(g.x1 - g.x0, g.y1 - g.y0)
+	var dr := g.r1 - g.r0
+	if dc.length_squared() < 0.25:
+		return _sample_grad_at_local(local)
+	var f := local - c0
+	var a := dc.dot(dc) - dr * dr
+	var b := -2.0 * (f.dot(dc) + g.r0 * dr)
+	var c := f.dot(f) - g.r0 * g.r0
+	var t := 1.0
+	if absf(a) < 0.0001:
+		if absf(b) > 0.000001:
+			t = -c / b
+	else:
+		var disc := b * b - 4.0 * a * c
+		if disc >= 0.0:
+			var s := sqrt(disc)
+			var ta := (-b - s) / (2.0 * a)
+			var tb := (-b + s) / (2.0 * a)
+			t = _pick_radial_t(ta, tb)
+	return g.sample(clampf(t, 0.0, 1.0))
+
+func _pick_radial_t(ta: float, tb: float) -> float:
+	var best := 1.0
+	var found := false
+	if ta >= -0.001:
+		best = ta
+		found = true
+	if tb >= -0.001 and (not found or tb < best):
+		best = tb
+		found = true
+	return best if found else 1.0
 
 func _sample_grad_at_local(local: Vector2) -> Color:
 	## Sample gradient using local (pre-xform) coords matching HTML canvas space.
@@ -1033,50 +1484,75 @@ func _fill_rect_gradient(x: float, y: float, w: float, h: float) -> void:
 	## Banded linear / concentric radial fill approximating CanvasGradient.
 	var g: CanvasGradient = _fill_grad
 	if g.kind == "radial":
-		# Concentric ellipse bands from outer → inner
+		# Vertex-colored rings (HTML interpolates); flat concentric bands were striped.
 		var cx = x + w * 0.5
 		var cy = y + h * 0.5
-		var max_r = maxf(w, h) * 0.5
-		var bands = 24
+		var rx = w * 0.5
+		var ry = h * 0.5
+		var bands = 16
+		var segs = 24
+		var saved_rg = _fill_grad
+		_fill_grad = null
 		for i in range(bands, 0, -1):
-			var t = float(i) / float(bands)
-			var rr = max_r * t
-			var col = _c(g.sample(t))
-			var p = _xform * Vector2(cx, cy)
-			# Approximate circle as rect cascade is coarse; use polygon
-			var pts = PackedVector2Array()
-			var segs = 20
-			for s in range(segs):
+			var t1 = float(i) / float(bands)
+			var t0 = float(i - 1) / float(bands)
+			var c1 = _c(g.sample(t1))
+			var c0 = _c(g.sample(t0))
+			var r1x = rx * t1
+			var r1y = ry * t1
+			var r0x = rx * t0
+			var r0y = ry * t0
+			var prev_o := Vector2.ZERO
+			var prev_i := Vector2.ZERO
+			for s in range(segs + 1):
 				var ang = float(s) / float(segs) * TAU
-				pts.append(_xform * Vector2(cx + cos(ang) * rr, cy + sin(ang) * rr * (h / maxf(w, 0.001))))
-			if pts.size() >= 3:
-				# Fan triangles only — draw_colored_polygon(n>3) can fail after non-uniform xform
-				var c0: Vector2 = pts[0]
-				for si in range(1, pts.size() - 1):
-					_draw_tri(c0, pts[si], pts[si + 1], col)
+				var co := _xform * Vector2(cx + cos(ang) * r1x, cy + sin(ang) * r1y)
+				var ci := _xform * Vector2(cx + cos(ang) * r0x, cy + sin(ang) * r0y)
+				if s > 0:
+					_ci_tri_cols(prev_o, co, ci, c1, c1, c0)
+					_ci_tri_cols(prev_o, ci, prev_i, c1, c0, c0)
+				prev_o = co
+				prev_i = ci
+		_fill_grad = saved_rg
 		return
-	# Linear: slice along gradient axis into bands
-	var bands2 = 32
+	# Linear: vertex-colored strips (HTML interpolates; flat bands read as stripes).
+	var span := maxf(absf(g.x1 - g.x0), absf(g.y1 - g.y0))
+	var bands2 := 8
+	if span < 96.0:
+		bands2 = clampi(int(round(span * 0.5)), 12, 24)
 	var axis = Vector2(g.x1 - g.x0, g.y1 - g.y0)
 	var vertical = absf(axis.x) < absf(axis.y) * 0.35
+	var saved_g = _fill_grad
+	_fill_grad = null
 	if vertical or absf(axis.x) < 0.001:
 		for i in range(bands2):
 			var t0 = float(i) / float(bands2)
 			var t1 = float(i + 1) / float(bands2)
-			var yy = y + h * t0
-			var hh = h * (t1 - t0) + 0.5
-			var col = _c(g.sample((t0 + t1) * 0.5))
-			var p = _xform * Vector2(x, yy)
-			node.draw_rect(Rect2(p, Vector2(w, hh)), col, true)
+			var y0 = y + h * t0
+			var y1 = y + h * t1
+			var c0 = _c(g.sample(t0))
+			var c1 = _c(g.sample(t1))
+			var p0 := _xform * Vector2(x, y0)
+			var p1 := _xform * Vector2(x + w, y0)
+			var p2 := _xform * Vector2(x + w, y1)
+			var p3 := _xform * Vector2(x, y1)
+			_ci_tri_cols(p0, p1, p2, c0, c0, c1)
+			_ci_tri_cols(p0, p2, p3, c0, c1, c1)
 	else:
 		for i in range(bands2):
 			var t0b = float(i) / float(bands2)
 			var t1b = float(i + 1) / float(bands2)
-			var xx = x + w * t0b
-			var ww = w * (t1b - t0b) + 0.5
-			var colb = _c(g.sample((t0b + t1b) * 0.5))
-			var pb = _xform * Vector2(xx, y)
-			node.draw_rect(Rect2(pb, Vector2(ww, h)), colb, true)
+			var x0 = x + w * t0b
+			var x1 = x + w * t1b
+			var c0b = _c(g.sample(t0b))
+			var c1b = _c(g.sample(t1b))
+			var q0 := _xform * Vector2(x0, y)
+			var q1 := _xform * Vector2(x1, y)
+			var q2 := _xform * Vector2(x1, y + h)
+			var q3 := _xform * Vector2(x0, y + h)
+			_ci_tri_cols(q0, q1, q2, c0b, c1b, c1b)
+			_ci_tri_cols(q0, q2, q3, c0b, c1b, c0b)
+	_fill_grad = saved_g
 
 func stroke_rect(x, y, w, h) -> void:
 	if node == null:
@@ -1102,8 +1578,7 @@ func fill_text(text, x, y) -> void:
 		p.x -= w * 0.5
 	elif _align == "right":
 		p.x -= w
-	# Canvas text baseline ~alphabetic: Godot draws from top-left of glyphs
-	p.y -= sz * 0.15
+	p = _apply_baseline(f, p, sz)
 	if _shadow_blur > 0.05 and _shadow_col.a > 0.001:
 		# Soft glow under titles (OUTFITS / EMBLEMS) — not a hard neon stamp
 		var base_a := _shadow_col.a * _alpha
@@ -1112,8 +1587,8 @@ func fill_text(text, x, y) -> void:
 			var sc := _shadow_col
 			sc.a = base_a * 0.22 * t
 			var o := _shadow_blur * 0.08 * t
-			node.draw_string(f, p + Vector2(0, o * 0.4), str(text), HORIZONTAL_ALIGNMENT_LEFT, -1, sz, sc)
-	node.draw_string(f, p, str(text), HORIZONTAL_ALIGNMENT_LEFT, -1, sz, _c(_fill))
+			_ci_string(f, p + Vector2(0, o * 0.4), str(text), sz, sc)
+	_ci_string(f, p, str(text), sz, _c(_fill))
 
 func stroke_text(text, x, y) -> void:
 	if node == null:
@@ -1128,7 +1603,7 @@ func stroke_text(text, x, y) -> void:
 		p.x -= w * 0.5
 	elif _align == "right":
 		p.x -= w
-	p.y -= sz * 0.15
+	p = _apply_baseline(f, p, sz)
 	var col := _c(_stroke)
 	# HTML strokeText — outline via offset fills (4-cardinal + diagonals only when thick)
 	var o := maxf(1.0, _lw * 0.35)
@@ -1136,7 +1611,7 @@ func stroke_text(text, x, y) -> void:
 	if _lw >= 3.0:
 		offs.append_array([Vector2(-o, -o), Vector2(o, -o), Vector2(-o, o), Vector2(o, o)])
 	for d in offs:
-		node.draw_string(f, p + d, str(text), HORIZONTAL_ALIGNMENT_LEFT, -1, sz, col)
+		_ci_string(f, p + d, str(text), sz, col)
 
 func clip() -> void:
 	## HTML ctx.clip() — intersect current path with active clip region.
@@ -1159,8 +1634,33 @@ func clip_circle(cx: float, cy: float, r: float) -> void:
 	else:
 		_clip = _intersect_clip(_clip, next)
 
+func _path_has_long_chord(pts: PackedVector2Array) -> bool:
+	## A real arc polyline has even steps. roundRect keeps four long flat sides,
+	## and those corners all sit on one circumradius, so the variance test
+	## below would clip the stage banner and the leek as discs.
+	var n := pts.size()
+	var count := n
+	if n >= 2 and pts[0].distance_to(pts[n - 1]) <= 0.05:
+		count = n - 1
+	if count < 3:
+		return false
+	var longest := 0.0
+	var acc := 0.0
+	for i in range(count):
+		var d := pts[i].distance_to(pts[(i + 1) % count])
+		acc += d
+		if d > longest:
+			longest = d
+	var mean := acc / float(count)
+	return mean > 0.01 and longest > mean * 2.5
+
 func _path_to_clip(src: PackedVector2Array) -> Dictionary:
 	var pts := _dedupe_path(src)
+	# roundRect stored _rr and a corner-arc polyline. Keep that polygon.
+	if not _rr.is_empty() and pts.size() >= 3:
+		if pts[0].distance_to(pts[pts.size() - 1]) > 0.05:
+			pts.append(pts[0])
+		return {"kind": "poly", "poly": pts}
 	if pts.size() < 3 and _last_full_arc.is_empty():
 		return {}
 	# Prefer tracked full circle (arc 0..2π)
@@ -1205,7 +1705,7 @@ func _path_to_clip(src: PackedVector2Array) -> Dictionary:
 		var var_sum := 0.0
 		for d in rs:
 			var_sum += absf(float(d) - r_avg)
-		if r_avg > 2.0 and var_sum / float(pts.size()) < r_avg * 0.08:
+		if r_avg > 2.0 and var_sum / float(pts.size()) < r_avg * 0.08 and not _path_has_long_chord(pts):
 			return {"kind": "circle", "c": c, "r": r_avg}
 	# Free polygon clip
 	if pts.size() >= 3:
@@ -1368,7 +1868,7 @@ func draw_image(img, dx, dy, dw=null, dh=null) -> void:
 	var size := Vector2(dw if dw != null else tex.get_width(), dh if dh != null else tex.get_height())
 	var dest := Rect2(p, size)
 	if _clip.is_empty():
-		node.draw_texture_rect(tex, dest, false)
+		_ci_tex_rect(tex, dest)
 		return
 	if str(_clip.get("kind", "")) == "circle":
 		# HTML clip+drawImage: textured triangle fan (one tri per segment — never n>3 poly)
@@ -1393,7 +1893,7 @@ func draw_image(img, dx, dy, dw=null, dh=null) -> void:
 				(w1.x - dest.position.x) / maxf(dest.size.x, 0.001),
 				(w1.y - dest.position.y) / maxf(dest.size.y, 0.001)
 			)
-			node.draw_polygon(
+			_ci_tex_poly(
 				PackedVector2Array([c, w0, w1]),
 				PackedColorArray([colw, colw, colw]),
 				PackedVector2Array([uvc, uv0, uv1]),
@@ -1413,7 +1913,7 @@ func draw_image(img, dx, dy, dw=null, dh=null) -> void:
 			u0 * tex.get_width(), v0 * tex.get_height(),
 			(u1 - u0) * tex.get_width(), (v1 - v0) * tex.get_height()
 		)
-		node.draw_texture_rect_region(tex, inter, src)
+		_ci_tex_rect_region(tex, inter, src)
 		return
 	if str(_clip.get("kind", "")) == "poly":
 		var poly: PackedVector2Array = _clip.poly
@@ -1436,14 +1936,14 @@ func draw_image(img, dx, dy, dw=null, dh=null) -> void:
 				(p2.x - dest.position.x) / maxf(dest.size.x, 0.001),
 				(p2.y - dest.position.y) / maxf(dest.size.y, 0.001)
 			)
-			node.draw_polygon(
+			_ci_tex_poly(
 				PackedVector2Array([p0, p1, p2]),
 				PackedColorArray([colw2, colw2, colw2]),
 				PackedVector2Array([uv0b, uv1b, uv2b]),
 				tex
 			)
 		return
-	node.draw_texture_rect(tex, dest, false)
+	_ci_tex_rect(tex, dest)
 
 func create_radial_gradient(x0, y0, r0, x1, y1, r1) -> CanvasGradient:
 	var g = CanvasGradient.new()
@@ -1475,3 +1975,137 @@ func createRadialGradient(x0, y0, r0, x1, y1, r1) -> CanvasGradient:
 func measure_text(text) -> Dictionary:
 	var f := _active_font()
 	return {"width": f.get_string_size(str(text), HORIZONTAL_ALIGNMENT_LEFT, -1, _font_size).x}
+
+func draw_lotus_petal() -> void:
+	## HTML lotusPetalImg: one 64px sprite, centered, already carrying shadowBlur 8.
+	## Rotation and position come from the current transform. Two triangles, no ear clip.
+	var tex := _lotus_texture()
+	if tex == null:
+		return
+	var half := 32.0
+	var p0 := _xform * Vector2(-half, -half)
+	var p1 := _xform * Vector2(half, -half)
+	var p2 := _xform * Vector2(half, half)
+	var p3 := _xform * Vector2(-half, half)
+	var col := Color(1, 1, 1, _alpha)
+	_ci_tex_poly(
+		PackedVector2Array([p0, p1, p2]),
+		PackedColorArray([col, col, col]),
+		PackedVector2Array([Vector2(0, 0), Vector2(1, 0), Vector2(1, 1)]),
+		tex
+	)
+	_ci_tex_poly(
+		PackedVector2Array([p0, p2, p3]),
+		PackedColorArray([col, col, col]),
+		PackedVector2Array([Vector2(0, 0), Vector2(1, 1), Vector2(0, 1)]),
+		tex
+	)
+
+func _lotus_texture() -> ImageTexture:
+	if _shared_lotus != null:
+		return _shared_lotus
+	# 128 texels over a 64px sprite so the teardrop stays smooth. Glow sigma matches shadowBlur 8.
+	const N := 128
+	const SCALE := 2.0
+	var img := Image.create(N, N, false, Image.FORMAT_RGBA8)
+	img.fill(Color(0, 0, 0, 0))
+	var outer := _teardrop_poly(Vector2(0, -5.6), Vector2(3.2, -1), Vector2(0, 4.2), Vector2(-3.2, -1), 12)
+	var inner := _teardrop_poly(Vector2(0, -3.0), Vector2(1.4, -0.4), Vector2(0, 2.6), Vector2(-1.4, -0.4), 10)
+	var mask := PackedFloat32Array()
+	mask.resize(N * N)
+	var mid := (float(N) - 1.0) * 0.5
+	for y in N:
+		for x in N:
+			var local := Vector2((float(x) - mid) / SCALE, (float(y) - mid) / SCALE)
+			if _point_in_poly(local, outer):
+				mask[y * N + x] = 1.0
+	var blurred := _blur_mask(mask, N, 8.0 * SCALE)
+	var glow := Color(1.0, 138.0 / 255.0, 192.0 / 255.0, 1.0)
+	var light := Color(1.0, 208.0 / 255.0, 230.0 / 255.0, 1.0)
+	var hot := Color(1.0, 91.0 / 255.0, 157.0 / 255.0, 1.0)
+	for y in N:
+		for x in N:
+			var a := blurred[y * N + x]
+			if a < 0.012:
+				continue
+			var local := Vector2((float(x) - mid) / SCALE, (float(y) - mid) / SCALE)
+			var col := glow
+			col.a = clampf(a * 0.62, 0.0, 0.78)
+			if _point_in_poly(local, outer):
+				col = light
+			if _point_in_poly(local, inner):
+				col = hot
+			if local.distance_to(Vector2(0, -4.1)) <= 0.7:
+				col = Color.WHITE
+			img.set_pixel(x, y, col)
+	_shared_lotus = ImageTexture.create_from_image(img)
+	return _shared_lotus
+
+func _teardrop_poly(tip: Vector2, c_right: Vector2, base: Vector2, c_left: Vector2, segs: int) -> PackedVector2Array:
+	var pts := PackedVector2Array()
+	pts.append(tip)
+	pts.append_array(_quad_samples(tip, c_right, base, segs))
+	pts.append_array(_quad_samples(base, c_left, tip, segs))
+	return pts
+
+func _quad_samples(p0: Vector2, p1: Vector2, p2: Vector2, segs: int) -> PackedVector2Array:
+	var out := PackedVector2Array()
+	for i in range(1, segs + 1):
+		var t := float(i) / float(segs)
+		var u := 1.0 - t
+		out.append(u * u * p0 + 2.0 * u * t * p1 + t * t * p2)
+	return out
+
+func _point_in_poly(p: Vector2, poly: PackedVector2Array) -> bool:
+	var inside := false
+	var n := poly.size()
+	if n < 3:
+		return false
+	var j := n - 1
+	for i in n:
+		var a: Vector2 = poly[i]
+		var b: Vector2 = poly[j]
+		if (a.y > p.y) != (b.y > p.y):
+			var dy := b.y - a.y
+			if absf(dy) > 0.0000001:
+				var x_at := (b.x - a.x) * (p.y - a.y) / dy + a.x
+				if p.x < x_at:
+					inside = not inside
+		j = i
+	return inside
+
+func _blur_mask(src: PackedFloat32Array, n: int, sigma: float) -> PackedFloat32Array:
+	var r := mini(28, int(ceil(sigma * 2.2)))
+	if r < 1:
+		return src
+	var kernel := PackedFloat32Array()
+	var sum := 0.0
+	var denom := 2.0 * sigma * sigma
+	for i in range(-r, r + 1):
+		var w := exp(-float(i * i) / denom)
+		kernel.append(w)
+		sum += w
+	if sum <= 0.0:
+		return src
+	for i in kernel.size():
+		kernel[i] = kernel[i] / sum
+	var tmp := PackedFloat32Array()
+	tmp.resize(n * n)
+	var out := PackedFloat32Array()
+	out.resize(n * n)
+	for y in n:
+		var row := y * n
+		for x in n:
+			var acc := 0.0
+			for i in range(-r, r + 1):
+				var xx := clampi(x + i, 0, n - 1)
+				acc += src[row + xx] * kernel[i + r]
+			tmp[row + x] = acc
+	for x in n:
+		for y in n:
+			var acc := 0.0
+			for i in range(-r, r + 1):
+				var yy := clampi(y + i, 0, n - 1)
+				acc += tmp[yy * n + x] * kernel[i + r]
+			out[y * n + x] = acc
+	return out

@@ -29,6 +29,20 @@ func set_tick(t: int) -> void:
 	if combat_fx and combat_fx.has_method("set_tick"):
 		combat_fx.set_tick(t)
 
+func _fit_trebuchet(text: String, start: float, floor_size: float, max_w: float) -> void:
+	## HTML arsenal names: start at `start` px and step down by 0.5 while wider than max_w.
+	## font() rounds 8.5 to 9, so a 0.5 step still changes size on the even values.
+	var nfs := start
+	ctx.font("bold %spx Trebuchet MS" % _css_px(nfs))
+	while float(ctx.measure_text(text).get("width", 0)) > max_w and nfs > floor_size:
+		nfs -= 0.5
+		ctx.font("bold %spx Trebuchet MS" % _css_px(nfs))
+
+func _css_px(n: float) -> String:
+	if is_equal_approx(n, roundf(n)):
+		return str(int(roundf(n)))
+	return "%0.1f" % n
+
 func _bg(c0: String, c1: String) -> void:
 	MenuHelpers.fill_bg(ctx, c0, c1, W, H)
 
@@ -66,17 +80,7 @@ func _draw_bobina_at(x: float, y: float, scale: float, outfit: String, extras: D
 		st["lean"] = extras["lean"]
 	if extras.has("hold"):
 		st["hold"] = extras["hold"]
-	# Phase 1: large previews use BobinaDrawCache (full drawBobina bake)
-	var pose_i := int(extras.get("pose", model.outfit_pose if model else 0))
-	var expr = extras.get("expr", null)
-	if bobina_cache and scale >= CACHE_SCALE_MIN and bobina_cache.has_method("get_texture"):
-		var tex: Texture2D = bobina_cache.get_texture(outfit, expr, pose_i, tick, scale, st)
-		if tex != null and ctx.has_method("draw_image"):
-			var tw := float(tex.get_width())
-			var th := float(tex.get_height())
-			ctx.draw_image(tex, x - tw * 0.5, y - th * 0.5, tw, th)
-			return
-		# miss: fall through to live draw while bake queues
+	# HTML drawBobina live (breath/blink/pose). Cache blit froze the outfit stage.
 	if bobina == null:
 		return
 	ctx.save()
@@ -112,31 +116,7 @@ func _draw_posed_figure(cx: float, cy: float, scale: float, pose: int, outfit: S
 	}
 	if pose == 5 and combat_fx and combat_fx.has_method("coffeeHold"):
 		extras["hold"] = combat_fx.coffeeHold(t)
-	# Phase 1: bake full drawBobina at outer scale (outfit stage is ×4.7) — pose prop still live
-	if bobina_cache and scale >= CACHE_SCALE_MIN and bobina_cache.has_method("get_texture"):
-		var tex: Texture2D = bobina_cache.get_texture(outfit, expr, pose, tick, scale, extras)
-		if tex != null and ctx.has_method("draw_image"):
-			var tw := float(tex.get_width())
-			var th := float(tex.get_height())
-			ctx.save()
-			ctx.translate(cx + float(P.get("sway", 0)) * ms, cy - float(P.get("bounce", 0)) * ms)
-			var sq := float(P.get("sq", 1.0))
-			if absf(sq - 1.0) > 0.001:
-				ctx.scale(1.0, sq)
-			# Approximate body-centre spin for texture blit
-			var rot := float(P.get("rot", 0))
-			if absf(rot) > 0.001:
-				ctx.translate(0, -16.0 * scale)
-				ctx.rotate(rot)
-				ctx.translate(0, 16.0 * scale)
-			ctx.draw_image(tex, -tw * 0.5, -th * 0.5, tw, th)
-			ctx.scale(scale, scale)
-			if combat_fx and combat_fx.has_method("drawPoseProp"):
-				combat_fx.drawPoseProp(pose, t)
-			if ctx.has_method("clear_shadow"):
-				ctx.clear_shadow()
-			ctx.restore()
-			return
+	# HTML drawPosedFigure — live drawBobina + pose prop (cache blit froze dance/twirl)
 	ctx.save()
 	ctx.translate(cx + float(P.get("sway", 0)) * ms, cy - float(P.get("bounce", 0)) * ms)
 	ctx.scale(scale, scale * float(P.get("sq", 1.0)))
@@ -195,31 +175,20 @@ func drawOutfits() -> void:
 	ctx.clip()
 	var pcx = pvX + pvW / 2.0
 	var t = float(tick)
-	# Spotlight cone — HTML uses radialGradient on a trapezoid; CanvasCompat radial
-	# poly fill is too weak, so layer soft strips + lamp (same silhouette as HTML).
-	# HTML: moveTo(pcx±40,pvY+10) → lineTo(pcx±150,pvY+pvH)
-	ctx.fill_style("rgba(255,190,235,0.14)")
-	ctx.begin_path()
-	ctx.ellipse(pcx, pvY + 42.0, 36.0, 20.0, 0, 0, TAU)
-	ctx.fill()
-	var cone_layers := 10
-	for i in range(cone_layers):
-		var u0: float = float(i) / float(cone_layers)
-		var u1: float = float(i + 1) / float(cone_layers)
-		var um: float = (u0 + u1) * 0.5
-		var a_cone: float = 0.22 * (1.0 - um) * (1.0 - um)
-		if a_cone < 0.008:
-			continue
-		var yt: float = pvY + 10.0 + u0 * (pvH - 10.0)
-		var yb: float = pvY + 10.0 + u1 * (pvH - 10.0)
-		var ht: float = 40.0 + u0 * 110.0
-		var hb: float = 40.0 + u1 * 110.0
-		ctx.fill_style("rgba(255,190,235,%s)" % str(a_cone))
+	# HTML radial: (pcx, pvY+40, r10) → (pcx, pvY+220, r220), alpha 0.26 → 0
+	if ctx.has_method("create_radial_gradient") and ctx.has_method("fill_radial_trapezoid"):
+		var spot = ctx.create_radial_gradient(pcx, pvY + 40.0, 10.0, pcx, pvY + 220.0, 220.0)
+		spot.add_color_stop(0, "rgba(255,190,235,0.26)")
+		spot.add_color_stop(1, "rgba(255,190,235,0)")
+		ctx.fill_style(spot)
+		ctx.fill_radial_trapezoid(pcx - 40.0, pvY + 10.0, pcx + 40.0, pcx - 150.0, pvY + pvH, pcx + 150.0)
+	else:
+		ctx.fill_style("rgba(255,190,235,0.14)")
 		ctx.begin_path()
-		ctx.move_to(pcx - ht, yt)
-		ctx.line_to(pcx + ht, yt)
-		ctx.line_to(pcx + hb, yb)
-		ctx.line_to(pcx - hb, yb)
+		ctx.move_to(pcx - 40.0, pvY + 10.0)
+		ctx.line_to(pcx + 40.0, pvY + 10.0)
+		ctx.line_to(pcx + 150.0, pvY + pvH)
+		ctx.line_to(pcx - 150.0, pvY + pvH)
 		ctx.close_path()
 		ctx.fill()
 	# HTML fixed figScale=4.7 — outfit menu is the dual surface for wardrobe/pose/face
@@ -234,7 +203,9 @@ func drawOutfits() -> void:
 	var ncols = ["#ff9ecb", "#ffd27a", "#8fd0ff", "#b8f08a"]
 	for i in range(8):
 		var base = t * 0.7 + float(i) * 80.0
-		var ny = pvY + 20.0 + fposmod(base, pvH - 70.0)
+		# HTML: span - (base % span) so notes rise.
+		var span = pvH - 70.0
+		var ny = pvY + 20.0 + fposmod(span - fposmod(base, span), span)
 		var nx = pcx + sin(t * 0.03 + float(i) * 1.3) * (60.0 + float(i) * 9.0)
 		ctx.global_alpha(0.45 + 0.3 * sin(t * 0.1 + float(i)))
 		ctx.fill_style(ncols[i % 4])
@@ -531,9 +502,9 @@ func drawArsenal() -> void:
 	ctx.restore()
 	var tabs = [
 		["w", "WEAPONS", "#ff8ac0", "[" + MenuHelpers.kb("swap") + "] cycles these in a run"],
-		["s", "SPECIALS", "#b98cff", "[" + MenuHelpers.kb("special") + "] use · cycle swaps"],
-		["m", "MELEE", "#ff8a6a", "[" + MenuHelpers.kb("melee") + "] swipe"],
-		["i", "ITEMS", "#ffd27a", "switch / tap to use consumables"],
+		["s", "SPECIALS", "#b98cff", "[" + MenuHelpers.kb("special") + "] use · [" + MenuHelpers.kb("cycle") + "] cycles these"],
+		["m", "MELEE", "#ff8a6a", "[" + MenuHelpers.kb("melee") + "] swipe · [" + MenuHelpers.kb("meleeswap") + "] cycles these"],
+		["i", "ITEMS", "#ffd27a", "[" + MenuHelpers.kb("item_switch") + "] switch · tap [" + MenuHelpers.kb("item_use") + "] to use"],
 	]
 	var tabW = 142.0
 	var tabGap = 10.0
@@ -579,7 +550,7 @@ func drawArsenal() -> void:
 	ctx.text_align("center")
 	ctx.fill_style(accent)
 	ctx.font("bold 12px monospace")
-	ctx.fill_text("YOUR LOADOUT  ·  drag/tap to equip & order  ·  " + hint, W / 2.0, 92)
+	ctx.fill_text("YOUR LOADOUT  ·  drag items into the slots to equip & order  ·  tap a slot to remove  ·  " + hint, W / 2.0, 92)
 	var slotW = minf(130.0, (W - 100.0 - float(cap2 - 1) * 14.0) / float(cap2))
 	var slotH = 66.0
 	var sTotW = float(cap2) * slotW + float(cap2 - 1) * 14.0
@@ -617,13 +588,21 @@ func drawArsenal() -> void:
 				ctx.begin_path()
 				ctx.round_rect(sx + 2, sY + 2, slotW - 4, slotH - 4, 9)
 				ctx.stroke()
-				ctx.fill_style("#fff")
-				ctx.font("26px serif")
+				if str(it.get("key")) == "galaxygas":
+					ctx.save()
+					ctx.translate(sx + slotW / 2.0, sY + 23.0)
+					MenuHelpers.draw_galaxy_jar(ctx, 24.0)
+					ctx.restore()
+				else:
+					ctx.fill_style("#fff")
+					ctx.font("26px serif")
+					ctx.text_align("center")
+					ctx.fill_text(str(it.get("icon", "?")), sx + slotW / 2.0, sY + 34)
 				ctx.text_align("center")
-				ctx.fill_text(str(it.get("icon", "?")), sx + slotW / 2.0, sY + 34)
 				ctx.fill_style("#ffe6b0")
-				ctx.font("bold 10px Trebuchet MS")
-				ctx.fill_text(str(it.get("name", key)).substr(0, 12), sx + slotW / 2.0, sY + 52)
+				var hot_name := str(it.get("name", key))
+				_fit_trebuchet(hot_name, 10.0, 6.5, slotW - 10.0)
+				ctx.fill_text(hot_name, sx + slotW / 2.0, sY + 52)
 				if type == "i":
 					ctx.fill_style("#9fe0a4")
 					ctx.font("900 9px monospace")
@@ -667,13 +646,20 @@ func drawArsenal() -> void:
 		ctx.stroke_style(str(it.get("col", accent)) if sel else "rgba(255,255,255,0.14)")
 		ctx.line_width(2.2 if sel else 1.1)
 		ctx.stroke()
-		ctx.fill_style("#fff")
-		ctx.font("20px serif")
 		ctx.text_align("left")
-		ctx.fill_text(str(it.get("icon", "?")), px + 9, py + 24)
+		if str(it.get("key")) == "galaxygas":
+			ctx.save()
+			ctx.translate(px + 18.0, py + 15.0)
+			MenuHelpers.draw_galaxy_jar(ctx, 19.0)
+			ctx.restore()
+		else:
+			ctx.fill_style("#fff")
+			ctx.font("20px serif")
+			ctx.fill_text(str(it.get("icon", "?")), px + 9, py + 24)
 		ctx.fill_style("#ffe08a" if sel else "#e6d8f0")
-		ctx.font("bold 11px Trebuchet MS")
-		ctx.fill_text(str(it.get("name", "")).substr(0, 14), px + 37, py + 18)
+		var pool_name := str(it.get("name", ""))
+		_fit_trebuchet(pool_name, 11.5, 7.0, pTW - 52.0)
+		ctx.fill_text(pool_name, px + 37, py + 18)
 		ctx.fill_style("#b8a8c8")
 		ctx.font("8.5px monospace")
 		MenuHelpers.wrap_text(ctx, str(it.get("desc", "")), px + 10, py + 34, pTW - 18, 9, 3)
@@ -773,7 +759,7 @@ func drawLeaderboard() -> void:
 	ctx.font("bold %dpx monospace" % (10 if P else 12))
 	ctx.fill_text("#", x0, y)
 	ctx.fill_text("FIT", x0 + oFit, y)
-	ctx.fill_text("PLAYER", x0 + oHandle, y)
+	ctx.fill_text("PLAYER" if P else "PLAYER (tap profile)", x0 + oHandle, y)
 	ctx.text_align("right")
 	ctx.fill_text("SCORE", x0 + oScore, y)
 	ctx.fill_text("MUMUS", x0 + oMumus, y)

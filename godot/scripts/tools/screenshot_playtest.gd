@@ -14,6 +14,9 @@ const VIEW_H := 540
 
 var _sv: SubViewport
 var _main: Node
+## Bytes of user://progress.json before any shot calls queue_save.
+var _progress_snapshot: String = ""
+var _progress_restored: bool = false
 ## Empty = no filter (respect fast/full defaults). Non-empty = only listed groups.
 var _shot_set: Dictionary = {}
 var _shot_filter: bool = false
@@ -93,15 +96,65 @@ func _need_play() -> bool:
 		or _want("pickups")
 	)
 
+func _snapshot_user_progress() -> void:
+	var path := "user://progress.json"
+	if not FileAccess.file_exists(path):
+		_progress_snapshot = ""
+		return
+	var f := FileAccess.open(path, FileAccess.READ)
+	if f == null:
+		return
+	_progress_snapshot = f.get_as_text()
+	f.close()
+
+func _restore_user_progress() -> void:
+	## Stop a pending queue_save, put the loaded dict back, then rewrite the file.
+	if _progress_restored or _progress_snapshot == "":
+		return
+	var parsed = JSON.parse_string(_progress_snapshot)
+	var ps = _A("ProgressStore")
+	if ps and parsed is Dictionary:
+		var timer = ps.get("_save_timer")
+		if timer and timer.has_method("stop"):
+			timer.stop()
+		ps.progress = (parsed as Dictionary).duplicate(true)
+		if parsed.get("emblems") is Dictionary:
+			ps.emblems = (parsed["emblems"] as Dictionary).duplicate(true)
+		if parsed.get("estats") is Dictionary:
+			ps.estats = (parsed["estats"] as Dictionary).duplicate(true)
+		ps.ng_unlocked = int(parsed.get("ngUnlocked", 0))
+		ps.hell_cleared = bool(parsed.get("hellCleared", false))
+	var gs = _A("GameState")
+	if gs and parsed is Dictionary:
+		gs.difficulty = int(parsed.get("difficulty", 0))
+		gs.ng_plus = int(parsed.get("ngPlus", 0))
+		gs.selected_outfit = str(parsed.get("outfit", "og"))
+	var out := FileAccess.open("user://progress.json", FileAccess.WRITE)
+	if out:
+		out.store_string(_progress_snapshot)
+		out.close()
+		print("[SHOT] progress restored")
+	_progress_restored = true
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_PREDELETE:
+		_restore_user_progress()
+
 func _shot_dir() -> String:
 	var d := "user://" + OUT_SUB
 	DirAccess.make_dir_recursive_absolute(d)
 	return d
 
+func _vp_size() -> Vector2:
+	if _sv:
+		return Vector2(_sv.size)
+	return Vector2(VIEW_W, VIEW_H)
+
 func _force_ui_size(main: Node) -> void:
 	var ui = main.get_node_or_null("UI")
 	if ui == null:
 		return
+	var vs := _vp_size()
 	for c in ui.get_children():
 		if c is Control:
 			var ctrl := c as Control
@@ -110,11 +163,11 @@ func _force_ui_size(main: Node) -> void:
 			ctrl.offset_top = 0
 			ctrl.offset_right = 0
 			ctrl.offset_bottom = 0
-			ctrl.size = Vector2(VIEW_W, VIEW_H)
+			ctrl.size = vs
 			ctrl.position = Vector2.ZERO
 			ctrl.queue_redraw()
 
-func _save(name: String) -> void:
+func _save(name: String, keep_native: bool = false) -> void:
 	for _i in range(3):
 		await process_frame
 	RenderingServer.force_draw(true)
@@ -127,7 +180,7 @@ func _save(name: String) -> void:
 	if img == null or img.is_empty():
 		print("[SHOT] FAIL empty image ", name)
 		return
-	if img.get_width() != VIEW_W or img.get_height() != VIEW_H:
+	if not keep_native and (img.get_width() != VIEW_W or img.get_height() != VIEW_H):
 		img.resize(VIEW_W, VIEW_H, Image.INTERPOLATE_NEAREST)
 	var path := _shot_dir().path_join(name + ".png")
 	var err := img.save_png(path)
@@ -292,6 +345,108 @@ func _dual_sanitize(player, pool) -> void:
 			if spn and "spawning" in spn:
 				spn.spawning = false
 
+## F2 same-state core play still — matches HTML __kamDual.forcePlayStill
+func _dual_force_play_still(player, pool) -> void:
+	_dual_sanitize(player, pool)
+	# Immediate free residual enemies (queue_free ghosts can linger a frame)
+	for e in root.get_tree().get_nodes_in_group("enemies"):
+		if is_instance_valid(e):
+			_dual_free_node(e)
+	var GS = _A("GameState")
+	if GS:
+		GS.set_state(GS.State.PLAY)
+		GS.stage_index = 0
+		GS.power = 1.0
+		GS.lives = 6
+		GS.bombs = 3
+		GS.session_score = 0
+		GS.total_kills = 0
+		GS.graze = 0
+		GS.current_weapon = "spread"
+		if not GS.weapons.has("spread"):
+			GS.weapons.append("spread")
+		if GS.has_meta("slowmo"):
+			GS.remove_meta("slowmo")
+	if player:
+		player.global_position = Vector2(304, 400)
+		if "aim" in player:
+			player.aim = -PI / 2.0
+		if "velocity" in player:
+			player.velocity = Vector2.ZERO
+		if "invuln" in player:
+			player.invuln = 99999.0
+		if "focus" in player:
+			player.focus = false
+		if "dash" in player:
+			player.dash = 0.0
+		if "trail" in player:
+			player.trail = []
+		player.set_meta("dual_lock_pose", true)
+		player.set_meta("dual_aim", -PI / 2.0)
+		player.set_meta("dual_hold_fx", true)
+		player.set_meta("dual_expr", "")
+	if pool and pool.has_method("clear_all"):
+		pool.clear_all()
+	# Pin 6 lil mumus in a 3×2 grid (HTML forcePlayStill) — same path as elites dual
+	var Cfg = _A("Config")
+	var pf2: Rect2 = Cfg.playfield() if Cfg and Cfg.has_method("playfield") else Rect2(48, 14, 512, 516)
+	var playfield = _main.get_node_or_null("Playfield") if _main else null
+	var EnemyScene = load("res://scenes/enemies/Enemy.tscn")
+	if EnemyScene == null or playfield == null:
+		print("[SHOT] forcePlayStill FAIL playfield=", playfield, " scene=", EnemyScene)
+		return
+	for i in range(6):
+		var mx := pf2.position.x + 90.0 + float(i % 3) * 120.0
+		var my := pf2.position.y + 90.0 + float(int(i / 3)) * 100.0
+		var en = EnemyScene.instantiate()
+		playfield.add_child(en)
+		if en.has_method("setup"):
+			en.setup(pool, Vector2(mx, my), {
+				"kind": "lil",
+				"hp": 9999.0,
+				"vel": Vector2.ZERO,
+				"icy": false,
+				"r": 15.0,
+				"score": 100,
+			})
+		en.visible = true
+		en.set_meta("dual_freeze", true)
+		if "vel" in en:
+			en.vel = Vector2.ZERO
+		if "stun" in en:
+			en.stun = 0.0
+		if "age_frames" in en:
+			en.age_frames = 40.0
+
+## Freeze player shots in place for dual stills. Must run synchronously after try_fire —
+## do not await process_frame first: SimClock catch-up can fly pshots off-field in one frame.
+func _dual_freeze_pshots(pool) -> void:
+	if pool == null or not pool.has_method("iter_active"):
+		return
+	for b in pool.iter_active():
+		if not is_instance_valid(b):
+			continue
+		if int(b.team) != 0:
+			continue
+		if "velocity" in b:
+			b.velocity = Vector2.ZERO
+		b.set_meta("dual_freeze", true)
+		if b.has_method("set_physics_process"):
+			b.set_physics_process(false)
+
+## Freeze all active bullets (player + enemy) for boss danmaku / special stills.
+func _dual_freeze_all_bullets(pool) -> void:
+	if pool == null or not pool.has_method("iter_active"):
+		return
+	for b in pool.iter_active():
+		if not is_instance_valid(b):
+			continue
+		if "velocity" in b:
+			b.velocity = Vector2.ZERO
+		b.set_meta("dual_freeze", true)
+		if b.has_method("set_physics_process"):
+			b.set_physics_process(false)
+
 ## Mid-shot field hold: kill strays + pin Bobina; optionally keep player bullets.
 func _dual_hold_field(player, pool, keep_player_shots: bool = false) -> void:
 	for e in root.get_tree().get_nodes_in_group("enemies"):
@@ -374,6 +529,8 @@ func _run() -> void:
 		(bg as CanvasItem).z_index = -2
 	for _i in range(8):
 		await process_frame
+	# Shots call set_heads / queue_save. Put the player's progress.json back on the way out.
+	_snapshot_user_progress()
 
 	_fast = OS.get_environment("PLAYTEST_FAST") != "0"
 	if OS.get_environment("PLAYTEST_FULL") == "1":
@@ -387,6 +544,8 @@ func _run() -> void:
 	else:
 		print("[SHOT] filter=all fast=", fast)
 
+	# Dual mode from frame 0 — title guest auth + same-state stills
+	GameState.set_meta("dual_mode", true)
 	# Title — dismiss soundgate like HTML dual clicks #sg-mute
 	GameState.set_state(GameState.State.TITLE)
 	var sg = _main.get_node_or_null("UI/SoundGate")
@@ -399,25 +558,33 @@ func _run() -> void:
 		await process_frame
 	# Ensure title host redraws after gate
 	var title = _main.get_node_or_null("UI/TitleScreen")
+	# F4 dual fairness: guest-like title — emblems 1/44, NG+ hidden (ngUnlocked=0)
+	# In-memory only — process exits; do not queue_save.
+	var _ps = _A("ProgressStore")
+	var _saved_emblems: Dictionary = {}
+	var _saved_ng_unlocked := 0
+	var _saved_ng_plus := 0
+	if _ps:
+		_saved_emblems = _ps.emblems.duplicate(true)
+		_ps.emblems = {"start": true}
+		_saved_ng_unlocked = int(_ps.ng_unlocked)
+		_saved_ng_plus = int(GameState.ng_plus) if GameState else 0
+		_ps.ng_unlocked = 0
+		if "progress" in _ps and _ps.progress is Dictionary:
+			_ps.progress["ngUnlocked"] = 0
+			_ps.progress["ngPlus"] = 0
+	GameState.selected_outfit = "og"
+	GameState.ng_plus = 0
+	if title and "model" in title and title.model:
+		title.model.outfit_preview = "og"
+		title.model.victory_face = 0
+		title.model.outfit_pose = 0
 	if title and title.has_method("queue_redraw"):
 		title.queue_redraw()
 	for _i in range(4):
 		await process_frame
 	if _want("core"):
 		await _save("godot_title")
-
-	# Dual fairness: HTML guest has only free skins; strip emblem unlocks for menu shots
-	# (in-memory only — process exits; do not queue_save). emblems is Dictionary id→bool.
-	var _ps = _A("ProgressStore")
-	var _saved_emblems: Dictionary = {}
-	if _ps:
-		_saved_emblems = _ps.emblems.duplicate(true)
-		_ps.emblems = {"start": true}
-	GameState.selected_outfit = "og"
-	if title and "model" in title and title.model:
-		title.model.outfit_preview = "og"
-		title.model.victory_face = 0
-		title.model.outfit_pose = 0
 
 	# Meta menus (core dual; skipped on sliced combat duals)
 	if _want("core"):
@@ -604,17 +771,69 @@ func _run() -> void:
 		GameState.set_state(GameState.State.OUTFITS)
 		_force_ui_size(_main)
 
-	# Restore emblems for rest of dual (play may earn more)
+	# Restore emblems / NG unlocks for rest of dual (NG select needs unlocked levels)
 	if _ps:
 		_ps.emblems = _saved_emblems
+		_ps.ng_unlocked = _saved_ng_unlocked
+		if "progress" in _ps and _ps.progress is Dictionary:
+			_ps.progress["ngUnlocked"] = _saved_ng_unlocked
+			_ps.progress["ngPlus"] = _saved_ng_plus
+		GameState.ng_plus = _saved_ng_plus
 
 	# Settings + NG select + help + shoutouts (title meta screens)
 	if _want("core"):
+		# S1 same-state: HTML defaults music 100% · sfx 90%
+		var ps_set = _A("ProgressStore")
+		if ps_set and "progress" in ps_set:
+			var st_set: Dictionary = ps_set.progress.get("settings", {})
+			if typeof(st_set) != TYPE_DICTIONARY:
+				st_set = {}
+			st_set["music"] = 100.0
+			st_set["sfx"] = 90.0
+			st_set["follow"] = 0.6
+			st_set["mspeed"] = 1.12
+			ps_set.progress["settings"] = st_set
+		var cfg_set = _A("Config")
+		if cfg_set:
+			cfg_set.mouse_follow = 0.6
+			cfg_set.mouse_speed = 1.12
+		var AudioBus = _A("AudioBus")
+		if AudioBus:
+			if AudioBus.has_method("set_music_volume"):
+				AudioBus.set_music_volume(1.0)
+			if AudioBus.has_method("set_sfx_volume"):
+				AudioBus.set_sfx_volume(0.9)
+		# HTML dual screenshots the expanded .set-card (taller than 540). Match that.
+		var settings_prev: Vector2i = _sv.size
+		_sv.size = Vector2i(VIEW_W, 880)
 		GameState.set_state(GameState.State.SETTINGS)
 		_force_ui_size(_main)
+		var settings_ui = _main.get_node_or_null("UI/SettingsMenu")
+		if settings_ui and settings_ui.has_method("_sync_ui"):
+			settings_ui._sync_ui()
+		if settings_ui and settings_ui.has_method("expand_for_dual"):
+			settings_ui.expand_for_dual()
 		for _i in range(6 if fast else 10):
 			await process_frame
-		await _save("godot_menu_settings")
+			if settings_ui and settings_ui.has_method("_sync_ui"):
+				settings_ui._sync_ui()
+		await _save("godot_menu_settings", true)
+		_sv.size = settings_prev
+		_force_ui_size(_main)
+		# S1 product: Reset/Done must sit on-screen at 540p after dual expand is undone
+		if settings_ui:
+			var panel_540 := settings_ui.get_node_or_null("CenterHost/Panel") as PanelContainer
+			if panel_540 == null:
+				panel_540 = settings_ui.get_node_or_null("Panel") as PanelContainer
+			var vb_540 = settings_ui._settings_vbox() if settings_ui.has_method("_settings_vbox") else null
+			var max_540: float = minf(500.0, float(VIEW_H) * 0.92)
+			if panel_540 and vb_540 and settings_ui.has_method("_pin_reset_done_footer"):
+				settings_ui._pin_reset_done_footer(panel_540, vb_540, max_540)
+			await process_frame
+			var close_540 := settings_ui.find_child("CloseBtn", true, false) as Control
+			if close_540:
+				var br: Rect2 = close_540.get_global_rect()
+				print("[SHOT] settings_540 done_bottom=", snapped(br.end.y, 0.1), " view=", VIEW_H)
 
 		GameState.set_state(GameState.State.NG_SELECT)
 		_force_ui_size(_main)
@@ -669,6 +888,20 @@ func _run() -> void:
 			await _save("godot_menu_display")
 			if disp.has_method("close_menu"):
 				disp.close_menu()
+
+		# Sound card (HTML #sound) — volume, playlist, previous / next
+		GameState.set_state(GameState.State.TITLE)
+		_force_ui_size(_main)
+		var snd = _main.get_node_or_null("UI/SoundMenu")
+		if snd == null:
+			snd = root.get_tree().get_first_node_in_group("sound_menu") if root else null
+		if snd and snd.has_method("open_menu"):
+			snd.open_menu()
+			for _i in range(6 if fast else 10):
+				await process_frame
+			await _save("godot_menu_sound")
+			if snd.has_method("close_menu"):
+				snd.close_menu()
 
 		# Keybinds overlay (HTML #keybinds)
 		GameState.set_state(GameState.State.TITLE)
@@ -763,24 +996,55 @@ func _run() -> void:
 		if player:
 			player.global_position = Vector2(304, 400)
 			player.z_index = 20
-			# Dual playtest: stay alive so godot_play is real combat, not gameover
 			if "invuln" in player:
 				player.invuln = 99999.0
 			GameState.lives = 6
 			var spr = player.get_node_or_null("Sprite")
 			if spr:
 				spr.z_index = 20
-		# Short settle when sliced (no full play firing); long when core
-		var settle := play_frames if _want("core") else (12 if fast else 24)
-		for i in range(settle):
-			await process_frame
-			if player and "invuln" in player:
-				player.invuln = 99999.0
-			if player and player.get("fire_sys") and player.get("bullet_pool") and _want("core"):
-				player.fire_sys.try_fire(player, player.bullet_pool, false)
-		print("[SHOT] enemies=", root.get_tree().get_nodes_in_group("enemies").size(),
-			" player=", player != null, " pos=", player.global_position if player else Vector2.ZERO,
-			" state=", GameState.State.keys()[GameState.state])
+		var pool_play = player.get("bullet_pool") if player else null
+		# F2: same-state play still (not live mid-fight). Sliced combat shots
+		# still get a short settle without the fixed still.
+		if _want("core"):
+			_dual_force_play_still(player, pool_play)
+			var wd = _main.get_node_or_null("WorldCanvas")
+			for _i in range(8 if fast else 12):
+				await process_frame
+				if player and "invuln" in player:
+					player.invuln = 99999.0
+				if player:
+					player.global_position = Vector2(304, 400)
+					if "aim" in player:
+						player.aim = -PI / 2.0
+				GameState.session_score = 0
+				GameState.total_kills = 0
+				GameState.power = 1.0
+				for e in root.get_tree().get_nodes_in_group("enemies"):
+					if is_instance_valid(e) and not e.is_in_group("bosses"):
+						e.visible = true
+						e.set_meta("dual_freeze", true)
+						if "vel" in e:
+							e.vel = Vector2.ZERO
+				if wd:
+					wd.queue_redraw()
+			var n_en := 0
+			for e2 in root.get_tree().get_nodes_in_group("enemies"):
+				if is_instance_valid(e2) and not e2.is_in_group("bosses"):
+					n_en += 1
+			print("[SHOT] same-state play enemies=", n_en,
+				" power=", GameState.power, " score=", GameState.session_score)
+			if wd:
+				wd.queue_redraw()
+			await _save("godot_play")
+		else:
+			var settle := 12 if fast else 24
+			for i in range(settle):
+				await process_frame
+				if player and "invuln" in player:
+					player.invuln = 99999.0
+			print("[SHOT] enemies=", root.get_tree().get_nodes_in_group("enemies").size(),
+				" player=", player != null, " pos=", player.global_position if player else Vector2.ZERO,
+				" state=", GameState.State.keys()[GameState.state])
 		# Ensure still PLAY (player_hit must not have ended the run)
 		if GameState.state != GameState.State.PLAY:
 			GameState.set_state(GameState.State.PLAY)
@@ -791,7 +1055,6 @@ func _run() -> void:
 			for _i in range(4):
 				await process_frame
 		if _want("core"):
-			await _save("godot_play")
 			# Touch chrome dual — force ui=touch so joystick + action rail draw
 			var ps_touch = _A("ProgressStore")
 			var joy = _A("JoyPad")
@@ -886,9 +1149,30 @@ func _run() -> void:
 
 	# Pause / shop / ends — core flow dual only
 	if _want("core") and player:
+		# HTML pause sits on the live field; give SCREEN_TEXTURE a play frame to blur.
+		GameState.set_state(GameState.State.PLAY)
+		_force_ui_size(_main)
+		for _pre in range(4):
+			await process_frame
 		GameState.set_state(GameState.State.PAUSED)
 		_force_ui_size(_main)
+		var ps_pause = _A("ProgressStore")
+		if ps_pause and "progress" in ps_pause:
+			var st_p: Dictionary = ps_pause.progress.get("settings", {})
+			if typeof(st_p) != TYPE_DICTIONARY:
+				st_p = {}
+			st_p["music"] = 100.0
+			st_p["sfx"] = 90.0
+			st_p["follow"] = 0.6
+			st_p["mspeed"] = 1.12
+			ps_pause.progress["settings"] = st_p
+		var cfg_p = _A("Config")
+		if cfg_p:
+			cfg_p.mouse_follow = 0.6
+			cfg_p.mouse_speed = 1.12
 		var pause_ui = _main.get_node_or_null("UI/PauseMenu")
+		if pause_ui and pause_ui.has_method("_sync_ui"):
+			pause_ui._sync_ui()
 		if pause_ui and pause_ui.has_method("_center_panel") and pause_ui.get("panel"):
 			pause_ui._center_panel(pause_ui.panel as PanelContainer, 380.0)
 		var ch = _A("CombatHelpers")
@@ -904,6 +1188,37 @@ func _run() -> void:
 		await _save("godot_flow_pause")
 		GameState.set_state(GameState.State.PLAY)
 
+		# HTML newRun() then spawnClearGate: guest bar, stageTime 0, heads 0 + the 15 bounty.
+		if ps and "progress" in ps:
+			ps.progress["heads"] = 0
+			ps.progress["arsenal"] = {
+				"w": ["laser"],
+				"s": ["mech", "bearzooka"],
+				"m": ["katana"],
+				"i": ["honeycomb", "bulltears", "bullsouls"],
+			}
+		GameState.weapons.clear()
+		GameState.weapons.append("laser")
+		GameState.specials.clear()
+		GameState.specials.append("mech")
+		GameState.specials.append("bearzooka")
+		GameState.current_weapon = "laser"
+		GameState.lives = 6
+		GameState.bombs = 3
+		GameState.power = 1.0
+		GameState.special_meter = 15.0
+		GameState.session_score = 0
+		GameState.total_kills = 0
+		GameState.graze = 0
+		GameState.stage_index = 0
+		if player:
+			if "armed_special" in player:
+				player.armed_special = 0
+			if "armed_melee" in player:
+				player.armed_melee = 0
+		for spn in root.get_tree().get_nodes_in_group("enemy_spawner"):
+			if is_instance_valid(spn) and "stage_time" in spn:
+				spn.stage_time = 0.0
 		if StageFlow and StageFlow.has_method("spawn_clear_gate"):
 			StageFlow.spawn_clear_gate()
 		GameState.set_state(GameState.State.PLAY)
@@ -927,12 +1242,8 @@ func _run() -> void:
 				flow.queue_redraw()
 		await _save("godot_flow_cleargate")
 
-		# Shop dual: starter loadout + low heads (HTML guest parity — buy prices show)
+		# Shop dual: starter loadout. Heads stay at the clear-gate bounty (HTML does not zero them).
 		if ps:
-			if ps.has_method("set_heads"):
-				ps.set_heads(0)
-			elif "progress" in ps:
-				ps.progress["heads"] = 0
 			if "progress" in ps:
 				ps.progress["arsenal"] = {
 					"w": ["laser"],
@@ -951,11 +1262,21 @@ func _run() -> void:
 		else:
 			GameState.set_state(GameState.State.SHOP)
 		_force_ui_size(_main)
+		# Same quote as HTML dual (tick=0 → HONEY_LINES[0])
+		if flow:
+			flow.set_meta("dual_lock_tick", 0)
+			flow.tick = 0
 		if flow and flow.has_method("queue_redraw"):
 			flow.queue_redraw()
 		for _i in range(6 if fast else 10):
 			await process_frame
+			if flow:
+				flow.tick = 0
+				if flow.has_method("queue_redraw"):
+					flow.queue_redraw()
 		await _save("godot_flow_shop")
+		if flow and flow.has_meta("dual_lock_tick"):
+			flow.remove_meta("dual_lock_tick")
 
 		GameState.session_score = 13300
 		GameState.total_kills = 39
@@ -1037,17 +1358,44 @@ func _run() -> void:
 		GameState.power = 6.0
 		GameState.lives = 6
 		player = root.get_tree().get_first_node_in_group("player")
+		var pool6 = null
+		var fire6 = null
 		if player:
 			player.global_position = Vector2(304, 400)
 			if "invuln" in player:
 				player.invuln = 99999.0
-		for i in range(fire_frames):
-			await process_frame
+			pool6 = player.get("bullet_pool")
+			fire6 = player.get("fire_sys")
+		# HTML fireBurst density (modest stream for dual still)
+		var aim6 := Vector2(0, -1)
+		for i in range(4):
 			if player and "invuln" in player:
 				player.invuln = 99999.0
-			if player and player.get("fire_sys") and player.get("bullet_pool"):
-				player.fire_sys.try_fire(player, player.bullet_pool, false)
+			if fire6 and pool6:
+				if "fire_cd_frames" in fire6:
+					fire6.fire_cd_frames = 0.0
+				player.aim = -PI / 2.0
+				player.global_position = Vector2(304, 400)
+				var before6: Dictionary = {}
+				for b0 in pool6.iter_active():
+					if is_instance_valid(b0):
+						before6[b0.get_instance_id()] = true
+				fire6.try_fire(player, pool6, false)
+				_dual_freeze_pshots(pool6)
+				var nudge6 := aim6 * float(i) * 26.0
+				for b1 in pool6.iter_active():
+					if not is_instance_valid(b1) or int(b1.team) != 0:
+						continue
+					if before6.has(b1.get_instance_id()):
+						continue
+					b1.global_position += nudge6
+					b1.velocity = Vector2.ZERO
+					b1.set_meta("dual_freeze", true)
+		for _i in range(2):
+			await process_frame
 		await _save("godot_play_power6")
+		# Alias for dual report pair with HTML html_play_firing
+		await _save("godot_play_firing")
 
 	# ── Phase 3/4: weapons / melee / specials / auras / items / elites / bosses / mechanics / mumus ──
 	if player and (_want("weapons") or _want("melee") or _want("specials") or _want("aura") or _want("items") or _want("elites") or _want("bosses") or _want("mechanics") or _want("mumus") or _want("pickups")):
@@ -1076,36 +1424,50 @@ func _run() -> void:
 				player.aim = -PI / 2.0
 				player.global_position = Vector2(304, 400)
 				player.velocity = Vector2.ZERO
-				# Dense burst like HTML fireBurst — ignore fire-rate CD; short settle so
-				# fast weapons (laser/gatling) are still mid-column when we snap.
+				# HTML fireBurst(~10): keep density modest so dual matches HTML mid-burst
+				# (not a solid wall). Freeze sync after each volley; short aim nudge.
 				if fire and "fire_cd_frames" in fire:
 					fire.fire_cd_frames = 0.0
-				for i in range(10):
+				var aim_u := Vector2(0, -1)  # -PI/2
+				for i in range(4):
 					GameState.power = 6.0
 					player.aim = -PI / 2.0
 					player.global_position = Vector2(304, 400)
+					var before: Dictionary = {}
+					if pool and pool.has_method("iter_active"):
+						for b0 in pool.iter_active():
+							if is_instance_valid(b0):
+								before[b0.get_instance_id()] = true
 					if fire and pool:
 						if "fire_cd_frames" in fire:
 							fire.fire_cd_frames = 0.0
 						fire.try_fire(player, pool, false)
-					await process_frame
-					# Keep field clear of strays but do NOT touch player shots
+						_dual_freeze_pshots(pool)
+						# ~2 HTML frames of travel between volleys (spd≈13 px/frame)
+						var nudge := aim_u * float(i) * 26.0
+						for b1 in pool.iter_active():
+							if not is_instance_valid(b1) or int(b1.team) != 0:
+								continue
+							if before.has(b1.get_instance_id()):
+								continue
+							b1.global_position += nudge
+							b1.velocity = Vector2.ZERO
+							b1.set_meta("dual_freeze", true)
 					for e in root.get_tree().get_nodes_in_group("enemies"):
 						if is_instance_valid(e) and not e.is_in_group("bosses"):
 							_dual_free_node(e)
 					GameState.session_score = 0
 					GameState.total_kills = 0
-				# Freeze projectiles for a readable still (HTML fireBurst is near-instant)
+				for _i in range(2):
+					await process_frame
+				player.aim = -PI / 2.0
+				player.global_position = Vector2(304, 400)
+				var n_shot := 0
 				if pool and pool.has_method("iter_active"):
 					for b in pool.iter_active():
 						if is_instance_valid(b) and int(b.team) == 0:
-							if "velocity" in b:
-								b.velocity = Vector2.ZERO
-							if b.has_method("set_physics_process"):
-								b.set_physics_process(false)
-				await process_frame
-				player.aim = -PI / 2.0
-				player.global_position = Vector2(304, 400)
+							n_shot += 1
+				print("[SHOT] wep=%s pshots=%d" % [wep, n_shot])
 				await _save("godot_wep_%s" % wep)
 		if _want("melee"):
 			var mkeys: Array = ["katana", "lash", "scythe", "hammer", "claws"]
@@ -1167,16 +1529,37 @@ func _run() -> void:
 				_dual_sanitize(player, pool)
 				GameState.power = 6.0
 				GameState.special_meter = 100.0
+				GameState.session_score = 0
+				GameState.total_kills = 0
+				GameState.graze = 0
+				# Same-state starter kit for optionShot color (mech mirrors Red Death)
+				GameState.weapons.clear()
+				GameState.weapons.append("laser")
+				GameState.current_weapon = "laser"
+				# HTML guest arsenalS=['mech','bearzooka'] then setSpecial pushes this key
+				GameState.specials.clear()
+				GameState.specials.append("mech")
+				GameState.specials.append("bearzooka")
+				if sk not in GameState.specials:
+					GameState.specials.append(sk)
+				player.armed_special = int(GameState.specials.find(sk))
 				player.aim = -PI / 2.0
 				player.global_position = Vector2(304, 400)
 				player.set_meta("dual_lock_pose", true)
 				player.set_meta("dual_aim", -PI / 2.0)
+				var ch_clear = _A("CombatHelpers")
+				if ch_clear:
+					ch_clear.flash_msg = {}
+				var ps_sp = _A("ProgressStore")
+				if ps_sp and ps_sp.has_meta("emblem_toasts"):
+					ps_sp.set_meta("emblem_toasts", [])
 				var used := false
 				if sp and sp.has_method("use"):
 					used = bool(sp.use(sk, player, pool))
 				print("[SHOT] special=", sk, " used=", used, " fx=", (sp.fx.size() if sp and sp.get("fx") is Array else -1))
-				# Settle a few frames then pin FX *after* last tick so orbit/r don't drift before save
-				for _i in range(4):
+				# Settle: mech/bearzooka need more frames so optionShot/carpet density matches HTML ~200ms wait
+				var settle_n := 14 if sk in ["mech", "bearzooka"] else 6
+				for _i in range(settle_n):
 					await process_frame
 					for e in root.get_tree().get_nodes_in_group("enemies"):
 						if is_instance_valid(e) and not e.is_in_group("bosses"):
@@ -1186,6 +1569,12 @@ func _run() -> void:
 					GameState.power = 6.0
 					GameState.session_score = 0
 					GameState.total_kills = 0
+					GameState.graze = 0
+					if ps_sp and ps_sp.has_meta("emblem_toasts"):
+						ps_sp.set_meta("emblem_toasts", [])
+					var ai2: int = int(GameState.specials.find(sk))
+					if ai2 >= 0:
+						player.armed_special = ai2
 				# Sixth Sense: no fx[] — pin mid-duration slowmo so drawSlowmoFx is visible (a peaks mid-timer)
 				if sk == "sixth":
 					var ch_sm = _A("CombatHelpers")
@@ -1205,9 +1594,20 @@ func _run() -> void:
 							f["x"] = player.global_position.x
 							f["y"] = player.global_position.y
 						elif typ == "mech":
+							# Mid-escort still: hover ahead of Bobina, ct high so volleys already fired
 							f["t"] = 200.0
+							f["ct"] = 60.0
+							f["face"] = -PI / 2.0
+							f["x"] = player.global_position.x
+							f["y"] = player.global_position.y - 46.0
 						elif typ == "bearzooka":
+							# Mid-carpet still: plane over field (bombdrops seeded after pin loop)
+							var cfg_bz = _A("Config")
+							var pf_bz0: Rect2 = cfg_bz.playfield() if cfg_bz and cfg_bz.has_method("playfield") else Rect2(48, 14, 512, 516)
 							f["t"] = 120.0
+							f["ct"] = 40.0
+							f["x"] = player.global_position.x
+							f["y"] = pf_bz0.position.y + 34.0
 						elif typ == "servitor":
 							f["t"] = 520.0
 							f["ct"] = float(si) * 15.0  # desync orbit phase
@@ -1233,6 +1633,71 @@ func _run() -> void:
 							if float(f.get("r", 0)) < 40.0:
 								f["r"] = 80.0 + float(si) * 30.0
 							si += 1
+				# Bearzooka dual: seed carpet bombdrops (HTML fireBurst-style still)
+				if sk == "bearzooka" and sp and sp.get("fx") is Array:
+					var has_bd := false
+					var bz_x: float = player.global_position.x
+					var bz_y: float = player.global_position.y - 80.0
+					for fbd in sp.fx:
+						if typeof(fbd) != TYPE_DICTIONARY:
+							continue
+						if str(fbd.get("type", "")) == "bombdrop":
+							has_bd = true
+						elif str(fbd.get("type", "")) == "bearzooka":
+							bz_x = float(fbd.get("x", bz_x))
+							bz_y = float(fbd.get("y", bz_y))
+					if not has_bd:
+						var cfg_bd = _A("Config")
+						var pf_bd: Rect2 = cfg_bd.playfield() if cfg_bd and cfg_bd.has_method("playfield") else Rect2(48, 14, 512, 516)
+						for d in range(3):
+							sp.fx.append({
+								"type": "bombdrop", "t": 120.0,
+								"x": bz_x + float(d - 1) * 36.0,
+								"y": bz_y + 12.0 + float(d) * 18.0,
+								"vy": 2.5,
+								"ty": pf_bd.position.y + 200.0 + float(d) * 40.0,
+							})
+				# S8: mech dual — HTML updateFx fires both cannons every 3f at laser spd 17
+				# 360ms HTML wait ≈ 7 volleys; spacing = 17*3 = 51px (live cadence, not packed)
+				if sk == "mech" and pool and sp:
+					if pool.has_method("clear_all"):
+						pool.clear_all()
+					var mx: float = player.global_position.x
+					var my: float = player.global_position.y - 46.0
+					if sp.get("fx") is Array:
+						for fm in sp.fx:
+							if typeof(fm) == TYPE_DICTIONARY and str(fm.get("type", "")) == "mech":
+								mx = float(fm.get("x", mx))
+								my = float(fm.get("y", my))
+								break
+					var fire_sys = player.get("fire_sys")
+					var aim_m: float = -PI / 2.0
+					if fire_sys and fire_sys.has_method("option_shot"):
+						for vol in range(7):
+							var before_ids: Dictionary = {}
+							for bb in pool.iter_active():
+								if is_instance_valid(bb):
+									before_ids[bb.get_instance_id()] = true
+							fire_sys.option_shot(pool, mx - 9.0, my, aim_m, "laser")
+							fire_sys.option_shot(pool, mx + 9.0, my, aim_m, "laser")
+							var nudge_m: Vector2 = Vector2(0, -1) * float(vol) * 51.0
+							for b1 in pool.iter_active():
+								if not is_instance_valid(b1) or int(b1.team) != 0:
+									continue
+								if before_ids.has(b1.get_instance_id()):
+									continue
+								b1.global_position += nudge_m
+								b1.velocity = Vector2.ZERO
+								b1.set_meta("dual_freeze", true)
+					_dual_freeze_pshots(pool)
+					var n_after := 0
+					if pool.has_method("iter_active"):
+						for b2 in pool.iter_active():
+							if is_instance_valid(b2) and int(b2.team) == 0:
+								n_after += 1
+					print("[SHOT] special=mech pshots=", n_after)
+				elif sk == "bearzooka" and pool:
+					_dual_freeze_pshots(pool)
 				var ch_flash = _A("CombatHelpers")
 				if ch_flash:
 					if not ("flash_msg" in ch_flash) or ch_flash.flash_msg.is_empty() or str(ch_flash.flash_msg.get("txt", "")) == "":
@@ -1258,6 +1723,9 @@ func _run() -> void:
 							f2["y"] = player.global_position.y + sin(a2) * 58.0
 							f2["t"] = 520.0
 							sj += 1
+				# Keep pshots frozen through _save's process_frames
+				if sk in ["mech", "bearzooka"] and pool:
+					_dual_freeze_pshots(pool)
 				await _save("godot_special_%s" % sk)
 				if sp:
 					sp.set_process(true)
@@ -1275,8 +1743,24 @@ func _run() -> void:
 			player.global_position = Vector2(304, 400)
 			player.aim = -PI / 2.0
 			player.velocity = Vector2.ZERO
+			GameState.session_score = 0
+			GameState.total_kills = 0
+			GameState.graze = 0
+			# Guest kit — don't inherit specials appended during the specials dual
+			GameState.specials.clear()
+			GameState.specials.append("mech")
+			GameState.specials.append("bearzooka")
+			player.armed_special = 0
+			GameState.weapons.clear()
+			GameState.weapons.append("laser")
+			GameState.current_weapon = "laser"
+			var ps_aura = _A("ProgressStore")
+			if ps_aura and ps_aura.has_meta("emblem_toasts"):
+				ps_aura.set_meta("emblem_toasts", [])
 			for pwr in [1.0, 3.0, 6.0]:
 				GameState.power = pwr
+				GameState.session_score = 0
+				GameState.total_kills = 0
 				player.set_meta("dual_focus", false)
 				player.focus = false
 				player.shield_t = 0.0
@@ -1400,14 +1884,47 @@ func _run() -> void:
 			await _save("godot_aura_dash")
 			player.dash = 0.0
 			player.trail = []
+			# S4: same-state bomb flash — empty field, power 4, mid-window bombFx=30 (HTML alpha≈0.33)
+			_dual_sanitize(player, pool)
+			GameState.power = 4.0
+			GameState.session_score = 0
+			GameState.total_kills = 0
+			GameState.graze = 0
+			player.invuln = 0.0  # no iframe blink; pink wash is the product still
 			player.bomb_fx = 30.0
+			player.shield_t = 0.0
+			player.rapid_t = 0.0
+			player.phase_t = 0.0
+			player.focus = false
+			player.set_meta("dual_focus", false)
+			player.set_meta("dual_hold_fx", true)
+			# Same soap-bubble phase as HTML dual (tick frozen so rings aren't a random dense frame)
+			player.set_meta("dual_lock_tick", 80)
+			var ch_bomb = _A("CombatHelpers")
+			if ch_bomb:
+				if "particles" in ch_bomb:
+					ch_bomb.particles.clear()
+				if "flash_msg" in ch_bomb:
+					ch_bomb.flash_msg = {}
 			for _i in range(4):
 				await process_frame
 				player.bomb_fx = 30.0
+				player.invuln = 0.0
 				player.aim = -PI / 2.0
 				player.global_position = Vector2(304, 400)
+				GameState.power = 4.0
+				GameState.session_score = 0
+				for e in root.get_tree().get_nodes_in_group("enemies"):
+					if is_instance_valid(e) and not e.is_in_group("bosses"):
+						_dual_free_node(e)
+				if pool and pool.has_method("clear_all"):
+					pool.clear_all()
+			print("[SHOT] aura_bomb bomb_fx=", player.bomb_fx, " power=", GameState.power)
 			await _save("godot_aura_bomb")
 			player.bomb_fx = 0.0
+			player.invuln = 99999.0
+			if player.has_meta("dual_lock_tick"):
+				player.remove_meta("dual_lock_tick")
 			# Consumable FX duals: bubbles ring + stardust orbit (HTML spawnBubbles / spawnStardust)
 			var items_fx = _A("ItemSystem")
 			if items_fx:
@@ -1631,6 +2148,15 @@ func _run() -> void:
 					GameState.session_score = 0
 					GameState.total_kills = 0
 					GameState.graze = 0
+					# Starter loadout (HTML guest: Red Death + SKOL Mech)
+					GameState.weapons.clear()
+					GameState.weapons.append("laser")
+					GameState.current_weapon = "laser"
+					GameState.specials.clear()
+					GameState.specials.append("mech")
+					var ps_boss = _A("ProgressStore")
+					if ps_boss and ps_boss.has_meta("emblem_toasts"):
+						ps_boss.set_meta("emblem_toasts", [])
 					# HTML spawnBossPortrait: boss mid-field; Bobina lower third for clear read
 					var px_b := pf2.get_center().x
 					var py_b := pf2.position.y + pf2.size.y - 80.0
@@ -1722,11 +2248,15 @@ func _run() -> void:
 							chb.flash_msg = {}
 					var bname := str(stage.get("boss", {}).get("portrait", "boss%d" % si))
 					await _save("godot_boss_%s" % bname)
-					# Boss special dual (stage 0 ape): force 45% special window
+					# Boss special dual (stage 0 ape): Diamond Hands Barrage mid-window WITH danmaku
 					if si == 0 and is_instance_valid(boss) and boss.has_method("_trigger_boss_special"):
 						if StageFlow:
 							StageFlow.dialog = null
+						if pool and pool.has_method("clear_all"):
+							pool.clear_all()
 						boss.set_meta("dual_freeze", false)
+						if "stun" in boss:
+							boss.stun = 0.0
 						if "hp" in boss and "max_hp" in boss:
 							boss.hp = float(boss.max_hp) * 0.40
 						if "special_used" in boss:
@@ -1734,34 +2264,61 @@ func _run() -> void:
 						if "special_t" in boss:
 							boss.special_t = 0.0
 						boss._trigger_boss_special()
-						# Pin special mid-window; allow pattern t to advance a few frames
+						# HTML forceBossSpecial: t=0 then 48 bossSpecial ticks (not wall FPS)
+						if "t" in boss:
+							boss.t = 0
+						if "spin" in boss:
+							boss.spin = 0
 						if "special_t" in boss:
 							boss.special_t = 160.0
-						for _j in range(8):
-							await process_frame
+						var sc_sp = _A("SimClock")
+						for _j in range(48):
 							player.global_position = Vector2(px_b, py_b)
 							player.aim = -PI / 2.0
 							GameState.power = 6.0
+							GameState.session_score = 0
+							GameState.total_kills = 0
+							GameState.graze = 0
 							if is_instance_valid(boss):
 								boss.global_position = boss_pos
-								if "special_t" in boss and float(boss.special_t) < 100.0:
+								if "special_t" in boss:
 									boss.special_t = 160.0
 								if "mtx" in boss:
 									boss.mtx = boss_pos.x
 								if "mty" in boss:
 									boss.mty = boss_pos.y
-							if pool and pool.has_method("clear_all"):
-								pool.clear_all()
+								if "face" in boss:
+									boss.face = PI / 2.0
+								if "stun" in boss:
+									boss.stun = 0.0
+							if sc_sp and sc_sp.has_method("step_n"):
+								sc_sp.step_n(1)
+							else:
+								await process_frame
+						# Freeze danmaku for capture; keep flash banner (HTML product)
+						_dual_freeze_all_bullets(pool)
 						boss.set_meta("dual_freeze", true)
 						if "face" in boss:
 							boss.face = PI / 2.0
+						# Suppress taunt dialog chrome for readable still (flashMsg is enough)
+						if StageFlow:
+							StageFlow.dialog = null
+						var n_eb := 0
+						if pool and pool.has_method("iter_active"):
+							for be in pool.iter_active():
+								if is_instance_valid(be) and int(be.team) != 0:
+									n_eb += 1
+						print("[SHOT] boss_special bullets=", n_eb)
 						await process_frame
+						_dual_freeze_all_bullets(pool)
 						await _save("godot_boss_special")
 						if StageFlow:
 							StageFlow.dialog = null
 						var ch_sp = _A("CombatHelpers")
 						if ch_sp and "flash_msg" in ch_sp:
 							ch_sp.flash_msg = {}
+						if pool and pool.has_method("clear_all"):
+							pool.clear_all()
 					# Wynn hell dual (final stage only)
 					if si == 6 and is_instance_valid(boss) and str(stage.get("boss", {}).get("portrait", "")) == "wynn":
 						if StageFlow:
@@ -1796,22 +2353,49 @@ func _run() -> void:
 						await _save("godot_boss_wynn_hell")
 						if StageFlow:
 							StageFlow.dialog = null
-					# Live ambience still (first boss only): leave dual_freeze OFF so mandala shows
+					# S9 live pattern still (ape): phase-0 fan+ring danmaku, not portrait-only
 					if si == 0 and is_instance_valid(boss):
 						if StageFlow:
 							StageFlow.dialog = null
-						boss.remove_meta("dual_freeze")
+						var ch_live = _A("CombatHelpers")
+						if ch_live and "flash_msg" in ch_live:
+							ch_live.flash_msg = {}
+						if pool and pool.has_method("clear_all"):
+							pool.clear_all()
+						if boss.has_meta("dual_freeze"):
+							boss.remove_meta("dual_freeze")
+						boss.set_meta("dual_freeze", false)
 						if "stun" in boss:
-							boss.stun = 99999.0
+							boss.stun = 0.0
 						if "special_t" in boss:
 							boss.special_t = 0.0
+						if "special_used" in boss:
+							boss.special_used = true  # don't re-trigger special mid-pattern
 						if "hp" in boss and "max_hp" in boss:
 							boss.hp = float(boss.max_hp) * 0.55  # mid-fight rage cue
-						for _j in range(8):
-							await process_frame
+						if "phase" in boss:
+							boss.phase = 0
+						if "intro" in boss:
+							boss.intro = 0.0
+						if "t" in boss:
+							boss.t = 0
+						if "spin" in boss:
+							boss.spin = 0
+						# HTML forceBossPattern never runs updateBoss phase-shift
+						# (hp 55% would trip phase 1 and fire the t%3 spiral).
+						var phases_saved := 3
+						if "phases" in boss:
+							phases_saved = int(boss.phases)
+							boss.phases = 1
+						# HTML forceBossPattern: exactly 100 pattern ticks + bullet advance
+						var sc_lv = _A("SimClock")
+						for _j in range(100):
 							player.global_position = Vector2(px_b, py_b)
 							player.aim = -PI / 2.0
 							GameState.power = 6.0
+							GameState.session_score = 0
+							GameState.total_kills = 0
+							GameState.graze = 0
 							if is_instance_valid(boss):
 								boss.global_position = boss_pos
 								if "face" in boss:
@@ -1820,9 +2404,42 @@ func _run() -> void:
 									boss.mtx = boss_pos.x
 								if "mty" in boss:
 									boss.mty = boss_pos.y
-							if pool and pool.has_method("clear_all"):
-								pool.clear_all()
+								if "stun" in boss:
+									boss.stun = 0.0
+								if "phase" in boss:
+									boss.phase = 0
+								if "special_t" in boss:
+									boss.special_t = 0.0
+								if "dash" in boss:
+									boss.dash = false
+							if sc_lv and sc_lv.has_method("step_n"):
+								sc_lv.step_n(1)
+							else:
+								await process_frame
+						if is_instance_valid(boss) and "phases" in boss:
+							boss.phases = phases_saved
+						_dual_freeze_all_bullets(pool)
+						boss.set_meta("dual_freeze", true)
+						if "stun" in boss:
+							boss.stun = 99999.0
+						if StageFlow:
+							StageFlow.dialog = null
+						var ch_live2 = _A("CombatHelpers")
+						if ch_live2 and "flash_msg" in ch_live2:
+							ch_live2.flash_msg = {}
+						var n_live := 0
+						if pool and pool.has_method("iter_active"):
+							for bl in pool.iter_active():
+								if is_instance_valid(bl) and int(bl.team) != 0:
+									n_live += 1
+						print("[SHOT] boss_ape_live bullets=", n_live)
+						await process_frame
+						_dual_freeze_all_bullets(pool)
+						if StageFlow:
+							StageFlow.dialog = null
 						await _save("godot_boss_ape_live")
+						if pool and pool.has_method("clear_all"):
+							pool.clear_all()
 						# Boss dialog dual — StageFlow owns state; FlowUI presents
 						boss.set_meta("dual_freeze", true)
 						var bdata: Dictionary = stage.get("boss", {}) if stage.get("boss") is Dictionary else {}
@@ -1970,6 +2587,12 @@ func _run() -> void:
 				for b2 in grazers:
 					if is_instance_valid(b2) and b2.has_method("_try_graze"):
 						b2._try_graze()
+			# Same-state HUD: graze count is the product signal; zero score/toasts
+			GameState.session_score = 0
+			GameState.total_kills = 0
+			var ps_m = _A("ProgressStore")
+			if ps_m and ps_m.has_meta("emblem_toasts"):
+				ps_m.set_meta("emblem_toasts", [])
 			print("[SHOT] mechanics power=", GameState.power, " graze=", GameState.graze, " special=", GameState.special_meter)
 			await _save("godot_mechanics_bleed_graze")
 			if pool and pool.has_method("clear_all"):
@@ -2038,4 +2661,5 @@ func _run() -> void:
 
 	print("[SHOT] done dir=", ProjectSettings.globalize_path(_shot_dir()))
 	print("[SHOT] PASS")
+	_restore_user_progress()
 	quit(0)

@@ -13,10 +13,11 @@ const FRAME := 60.0
 func tick(delta: float) -> void:
 	var df := delta * FRAME
 	cooldown = maxf(0.0, cooldown - df)
-	if holding:
-		charge = minf(1.0, charge + delta * 0.85)
-	else:
-		charge = maxf(0.0, charge - delta * 2.0)
+	# HTML: if(keys.melee && meleeCd<=0){ meleeChg=min(1,meleeChg+1/48); meleeHeld=true }
+	# Charge only advances when off cooldown — holding during CD does not build charge.
+	if holding and cooldown <= 0.0:
+		charge = minf(1.0, charge + df / 48.0)
+	# HTML zeros charge on release after swipe; no gradual idle decay
 	# HTML: f.t++; filter f.t < f.life (life is fixed duration, t is elapsed)
 	var keep: Array = []
 	for f in swipe_fx:
@@ -52,27 +53,43 @@ func release(player: Node2D, melee_key: String, dir: float = -PI / 2.0) -> void:
 
 	var mkills := 0
 	var hit_any := false
+	var origin := player.global_position
 	for e in player.get_tree().get_nodes_in_group("enemies"):
 		if not is_instance_valid(e):
 			continue
-		var dx: float = e.global_position.x - player.global_position.x
-		var dy: float = e.global_position.y - player.global_position.y
+		var dx: float = e.global_position.x - origin.x
+		var dy: float = e.global_position.y - origin.y
 		var d: float = sqrt(dx * dx + dy * dy)
 		var er: float = float(e.get("radius")) if e.get("radius") != null else 15.0
-		if d < reach + er and _ang_diff(atan2(dy, dx), dir) < half + 0.25:
+		var is_boss := e.is_in_group("bosses")
+		var half_hit := half + (0.3 if is_boss else 0.25)
+		if d < reach + er and _ang_diff(atan2(dy, dx), dir) < half_hit:
 			hit_any = true
 			if e.has_method("take_damage"):
 				e.take_damage(dmg)
+			if "flash" in e:
+				e.flash = 4.0 if is_boss else 6.0
 			var nx: float = dx / d if d > 0.5 else 0.0
 			var ny: float = dy / d if d > 0.5 else -1.0
-			e.global_position += Vector2(nx, ny) * kb * 2.2
-			if float(e.get("hp")) <= 0.0:
+			# HTML: mobs kb*2.2; boss kb*0.5
+			var kbm := 0.5 if is_boss else 2.2
+			e.global_position += Vector2(nx, ny) * kb * kbm
+			if not is_boss and CombatHelpers:
+				for s in range(5):
+					CombatHelpers.particles.append({
+						"x": e.global_position.x, "y": e.global_position.y,
+						"vx": nx * 3.0 + (randf() - 0.5) * 5.0,
+						"vy": ny * 3.0 + (randf() - 0.5) * 5.0,
+						"life": 15.0, "c": col if s % 2 == 0 else "#fff",
+					})
+			if not is_boss and float(e.get("hp")) <= 0.0:
 				mkills += 1
+				ProgressStore.estats_add("mkills", 1)
 
 	# cancel / shove enemy bullets
 	var pool: Variant = player.get("bullet_pool")
 	if pool != null and pool.has_method("melee_deflect"):
-		pool.melee_deflect(player.global_position, dir, reach, half, cancel)
+		pool.melee_deflect(origin, dir, reach, half, cancel)
 
 	if ch >= 0.85:
 		melee_charge_fx(player, m, dir, reach, half, dmg, kb)
@@ -84,14 +101,44 @@ func release(player: Node2D, melee_key: String, dir: float = -PI / 2.0) -> void:
 			2.5 + ch * 5.0 + (float(m.get("kb", 5)) / 9.0) * 2.5
 		)
 	if AudioBus:
-		AudioBus.sfx(str(m.get("snd", "slash")))
+		# HTML: sfx(m.snd||'kill'); sfx('graze')
+		AudioBus.sfx(str(m.get("snd", "kill")))
 		AudioBus.sfx("graze")
+
+	# swipe sparkle particles
+	if CombatHelpers:
+		var n_part := 12 + int(ch * 12.0)
+		for i in range(n_part):
+			var a := dir - half + randf() * float(m.get("arc", half * 2.0))
+			var rr := reach * (0.45 + randf() * 0.55)
+			CombatHelpers.particles.append({
+				"x": origin.x + cos(a) * rr, "y": origin.y + sin(a) * rr,
+				"vx": cos(a) * 2.0 + (randf() - 0.5), "vy": sin(a) * 2.0 + (randf() - 0.5),
+				"life": 12.0 + randf() * 8.0, "c": col if i % 2 == 0 else "#fff",
+			})
 
 	cooldown = float(m.get("cd", 18))
 	if hit_any:
 		melee_hit.emit(dmg)
-		if mkills > 0:
-			ProgressStore.unlock_emblem("melee_first")
+		# HTML: mweps bitfield per melee index → melee_all
+		var mi := 0
+		if DataRegistry:
+			for i in range(DataRegistry.melee.size()):
+				if str(DataRegistry.melee[i].get("key", "")) == melee_key:
+					mi = i
+					break
+		var mweps := int(ProgressStore.estats.get("mweps", 0))
+		mweps = mweps | (1 << mi)
+		ProgressStore.estats["mweps"] = mweps
+		ProgressStore.progress["estats"] = ProgressStore.estats
+		var n_melee := DataRegistry.melee.size() if DataRegistry else 5
+		var all_mask := (1 << n_melee) - 1
+		if (mweps & all_mask) == all_mask:
+			ProgressStore.unlock_emblem("melee_all")
+	if mkills > 0:
+		ProgressStore.unlock_emblem("melee_first")
+		if int(ProgressStore.estats.get("mkills", 0)) >= 300:
+			ProgressStore.unlock_emblem("melee_slayer")
 	charge = 0.0
 
 func melee_charge_fx(player: Node2D, m: Dictionary, dir: float, reach: float, half: float, dmg: float, kb: float) -> void:
@@ -103,18 +150,16 @@ func _charge_fx(player: Node2D, m: Dictionary, dir: float, reach: float, half: f
 	var origin := player.global_position
 	match fx:
 		"flame":
-			ItemSystem.add_burn(origin.x, origin.y, dir, reach * 1.1, half + 0.3, str(m.get("col", "#ff7a2a")), 90.0)
-			for e in player.get_tree().get_nodes_in_group("enemies"):
-				if not is_instance_valid(e):
-					continue
-				var to: Vector2 = e.global_position - origin
-				if to.length() < reach * 1.1 and _ang_diff(to.angle(), dir) < half + 0.3:
-					if e.has_method("take_damage"):
-						e.take_damage(dmg * 0.5)
+			# HTML: burns only (no extra hit) — half+0.15, reach*1.05, life 78
+			ItemSystem.add_burn(origin.x, origin.y, dir, reach * 1.05, half + 0.15, str(m.get("col", "#ff7a2a")), 78.0)
+			if AudioBus:
+				AudioBus.sfx("bomb")
 		"chain":
 			# Prefer melee col for bolt; HTML uses m.col
 			var ccol := str(m.get("col", "#b06cff"))
 			ItemSystem.chain_lightning(origin.x, origin.y, dmg, 6, ccol)
+			if AudioBus:
+				AudioBus.sfx("graze")
 			# If field empty (dual stills / no targets), still show a whip-chain path
 			var has_bolt := false
 			for f in swipe_fx:
@@ -137,29 +182,88 @@ func _charge_fx(player: Node2D, m: Dictionary, dir: float, reach: float, half: f
 				if CombatHelpers and "melee_fx" in CombatHelpers:
 					CombatHelpers.melee_fx.append(bolt2.duplicate(true))
 		"blackhole":
-			# pull nearby
-			for e in player.get_tree().get_nodes_in_group("enemies"):
-				if not is_instance_valid(e) or e.is_in_group("bosses"):
-					continue
-				var d: float = origin.distance_to(e.global_position)
-				if d < reach * 1.4 and d > 1.0:
-					e.global_position += (origin - e.global_position).normalized() * minf(40.0, 80.0 / d)
+			# HTML: hurl a moving black hole (SpecialSystem.fx updates pull)
+			var colb := str(m.get("col", "#3ae66a"))
+			var bh := {
+				"type": "blackhole", "t": 96.0, "dt": 0.0,
+				"x": origin.x + cos(dir) * 18.0,
+				"y": origin.y + sin(dir) * 18.0,
+				"vx": cos(dir) * 5.5, "vy": sin(dir) * 5.5,
+				"r": 0.0, "col": colb,
+			}
+			if player.get("specials") != null and player.specials.get("fx") is Array:
+				player.specials.fx.append(bh)
+			if AudioBus:
+				AudioBus.sfx("whip")
+				AudioBus.sfx("power")
 		"shockwall":
+			# HTML: ring FX + fling + stun 70 + vaporize bullets in reach*1.2
+			if CombatHelpers and "melee_fx" in CombatHelpers:
+				CombatHelpers.melee_fx.append({
+					"ring": true, "x": origin.x, "y": origin.y,
+					"r0": reach * 0.4, "r1": reach * 1.6,
+					"col": str(m.get("col", "#ffd27a")), "life": 22.0, "t": 0.0,
+				})
 			for e in player.get_tree().get_nodes_in_group("enemies"):
 				if not is_instance_valid(e) or e.is_in_group("bosses"):
 					continue
-				var to: Vector2 = e.global_position - origin
-				if to.length() < reach * 1.2:
-					e.global_position += to.normalized() * kb * 4.0
-					e.set("stun", 40.0)
+				var to2: Vector2 = e.global_position - origin
+				if to2.length() < reach * 1.4:
+					var sx: float = 1.0 if to2.x >= 0.0 else -1.0
+					var sy: float = 1.0 if to2.y >= 0.0 else -1.0
+					# HTML: e.vx/vy px/frame, e.flung=44, e.stun=70 — fly until wall detonate
+					if "flung" in e:
+						e.flung = 44.0
+					else:
+						e.set("flung", 44.0)
+					if "flung_vel" in e:
+						e.flung_vel = Vector2(sx * (13.0 + randf() * 4.0), sy * (3.0 + randf() * 3.0))
+					else:
+						e.set("flung_vel", Vector2(sx * (13.0 + randf() * 4.0), sy * (3.0 + randf() * 3.0)))
+					if "stun" in e:
+						e.stun = maxf(float(e.stun), 70.0)
+					else:
+						e.set("stun", 70.0)
+			var pool2: Variant = player.get("bullet_pool")
+			var vap: int = 0
+			var rc: int = 0
+			if pool2 != null:
+				for b in pool2.iter_active() if pool2.has_method("iter_active") else []:
+					if not is_instance_valid(b) or int(b.team) != 1:
+						continue
+					if b.global_position.distance_to(origin) < reach * 1.2:
+						vap += 1
+						if ItemSystem:
+							ItemSystem.floaters.append({
+								"x": b.global_position.x, "y": b.global_position.y,
+								"life": 14.0, "vy": -0.5, "scale": 0.34,
+							})
+							if rc < 44:
+								ItemSystem.drop_item(b.global_position.x, b.global_position.y, "point")
+								rc += 1
+						b.deactivate()
+			if vap >= 20:
+				ProgressStore.unlock_emblem("melee_shock")
+			if CombatHelpers:
+				CombatHelpers.screen_shake = maxf(CombatHelpers.screen_shake, 8.0)
+			if AudioBus:
+				AudioBus.sfx("boom")  # HTML shockwall: sfx('boom')
 		"flurry":
-			for e in player.get_tree().get_nodes_in_group("enemies"):
-				if not is_instance_valid(e):
-					continue
-				var to: Vector2 = e.global_position - origin
-				if to.length() < reach * 1.15 and _ang_diff(to.angle(), dir) < half + 0.4:
-					if e.has_method("take_damage"):
-						e.take_damage(dmg * 1.8)
+			# HTML: p.flurry=30; p.flurryDir=dir; p.flurryDmg=max(1,round(dmg*0.5)); sfx('claw')
+			if "flurry" in player:
+				player.flurry = 30.0
+			else:
+				player.set("flurry", 30.0)
+			if "flurry_dir" in player:
+				player.flurry_dir = dir
+			else:
+				player.set("flurry_dir", dir)
+			if "flurry_dmg" in player:
+				player.flurry_dmg = maxf(1.0, round(dmg * 0.5))
+			else:
+				player.set("flurry_dmg", maxf(1.0, round(dmg * 0.5)))
+			if AudioBus:
+				AudioBus.sfx("claw")
 
 func _ang_diff(a: float, b: float) -> float:
 	return absf(wrapf(a - b, -PI, PI))

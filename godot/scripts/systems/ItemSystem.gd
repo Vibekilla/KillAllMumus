@@ -86,7 +86,7 @@ func kill_enemy(e: Dictionary, silent: bool = false) -> void:
 	kills_this_stage += 1
 	if randf() < 0.06:
 		drop_item(x, y, "skull", {"val": 30 if kind == "big" else 10})
-	ProgressStore.estats_add("kills", 1)
+	# estats.kills via GameState.add_kill only (do not double-count)
 	if not ProgressStore.has_emblem("first_mumu"):
 		ProgressStore.unlock_emblem("first_mumu")
 	var ek := int(ProgressStore.estats.get("kills", 0))
@@ -98,8 +98,9 @@ func kill_enemy(e: Dictionary, silent: bool = false) -> void:
 		ProgressStore.unlock_emblem("kills_5000")
 	if ek >= 10000:
 		ProgressStore.unlock_emblem("kills_10000")
+	# HTML: sessionScore += floor((big?500:100)*scoreMult())
 	var pts := int(floor((500.0 if kind == "big" else 100.0) * CombatHelpers.score_mult()))
-	# EnemyBase already adds score — avoid double if caller handled; kill_enemy used as canonical
+	GameState.add_score(pts)
 	CombatHelpers.burst(x, y, "#9fe0ff" if icy else "#ff9ecb")
 	floaters.append({"x": x, "y": y, "life": 30.0, "vy": -0.7, "scale": 1.0 if kind == "big" else 0.62})
 	drop_loot(e)
@@ -165,9 +166,9 @@ func collect_item(it: Dictionary) -> void:
 			CombatHelpers.add_power(0.05)
 			CombatHelpers.pop(x, y, "+P", "#ff8ad6")
 		"fullpower":
+			# HTML: run.power=powerCap(); pop only (no flashMsg)
 			GameState.power = CombatHelpers.power_cap()
 			CombatHelpers.pop(x, y, "FULL POWER", "#ffd27a")
-			CombatHelpers.flash("★ FULL POWER ★", 90.0)
 		"point":
 			var v := int(floor(500.0 * CombatHelpers.score_mult()))
 			GameState.add_score(v)
@@ -214,8 +215,9 @@ func collect_item(it: Dictionary) -> void:
 				p.rapid_t = maxf(float(p.rapid_t), 270.0)
 			if AudioBus:
 				AudioBus.sfx("power")
-			CombatHelpers.flash("🦍 MONKE FRENZY!", 80.0)
-			CombatHelpers.pop(x, y, "🦍 MONKE", "#ffe14a")
+			# HTML pickup flash: MONKE FRENZY! / MONKE FRENZY
+			CombatHelpers.flash("MONKE FRENZY!", 80.0)
+			CombatHelpers.pop(x, y, "MONKE FRENZY", "#ffe14a")
 		"skull":
 			var v2 := int(it.get("val", 10))
 			ProgressStore.progress["heads"] = int(ProgressStore.progress.get("heads", 0)) + v2
@@ -226,7 +228,10 @@ func tick(delta: float) -> void:
 	if GameState.state != GameState.State.PLAY:
 		return
 	var df := delta * FRAME
+	# HTML: while p.dead only updateItems() runs — items keep drifting; burns/FX freeze
 	_update_items(df)
+	if GameState.player_down:
+		return
 	_update_floaters(df)
 	_update_emotes(df)
 	_update_burns(df)
@@ -257,31 +262,37 @@ func _update_items(df: float) -> void:
 	for it in items:
 		it["t"] = float(it.get("t", 0)) + df
 		if p_alive:
-			var dx := p.global_position.x - float(it.x)
-			var dy := p.global_position.y - float(it.y)
+			var dx := p.global_position.x - float(it.get("x", 0))
+			var dy := p.global_position.y - float(it.get("y", 0))
 			var d := sqrt(dx * dx + dy * dy)
 			if auto_all or d < magnet:
 				it["homing"] = true
 			if bool(it.get("homing", false)) and d > 0.01:
-				var sp := minf(9.0, 3.0 + float(it.t) * 0.1)
-				it["vx"] = float(it.vx) + dx / d * 1.2 * df
-				it["vy"] = float(it.vy) + dy / d * 1.2 * df
-				var s := sqrt(float(it.vx) * float(it.vx) + float(it.vy) * float(it.vy))
+				var sp := minf(9.0, 3.0 + float(it.get("t", 0)) * 0.1)
+				it["vx"] = float(it.get("vx", 0)) + dx / d * 1.2 * df
+				it["vy"] = float(it.get("vy", 0)) + dy / d * 1.2 * df
+				var s := sqrt(float(it["vx"]) * float(it["vx"]) + float(it["vy"]) * float(it["vy"]))
 				if s > sp:
-					it["vx"] = float(it.vx) * sp / s
-					it["vy"] = float(it.vy) * sp / s
-			if d < 14.0:
+					it["vx"] = float(it["vx"]) * sp / s
+					it["vy"] = float(it["vy"]) * sp / s
+		if not bool(it.get("homing", false)):
+			it["vy"] = float(it.get("vy", 0)) + 0.12 * df
+			if float(it["vy"]) > 3.0:
+				it["vy"] = 3.0
+			it["vx"] = float(it.get("vx", 0)) * pow(0.96, df)
+		# Move first, then collect (avoids missing pickups when d dips under 14 mid-step)
+		it["x"] = float(it.get("x", 0)) + float(it.get("vx", 0)) * df
+		it["y"] = float(it.get("y", 0)) + float(it.get("vy", 0)) * df
+		if p_alive:
+			var dx2 := p.global_position.x - float(it["x"])
+			var dy2 := p.global_position.y - float(it["y"])
+			var d2 := sqrt(dx2 * dx2 + dy2 * dy2)
+			# HTML hypot < 14; slight pad so magnetized orbs don't orbit forever
+			if d2 < 16.0:
 				collect_item(it)
 				continue
-		if not bool(it.get("homing", false)):
-			it["vy"] = float(it.vy) + 0.12 * df
-			if float(it.vy) > 3.0:
-				it["vy"] = 3.0
-			it["vx"] = float(it.vx) * pow(0.96, df)
-		it["x"] = float(it.x) + float(it.vx) * df
-		it["y"] = float(it.y) + float(it.vy) * df
 		var pf: Rect2 = Config.playfield()
-		if float(it.y) > pf.end.y + 30.0:
+		if float(it["y"]) > pf.end.y + 30.0:
 			continue
 		keep.append(it)
 	items = keep
@@ -296,9 +307,19 @@ func _update_floaters(df: float) -> void:
 	floaters = keep
 
 func _update_emotes(df: float) -> void:
+	## HTML: em.t++; em.life--; ease toward player (x, y-26)
+	var p := _player()
 	var keep: Array = []
 	for em in emotes:
+		em["t"] = float(em.get("t", 0)) + df
 		em["life"] = float(em.get("life", 0)) - df
+		if p and is_instance_valid(p):
+			var dead_v = p.get("dead")
+			if dead_v == null or not bool(dead_v):
+				# ease factor: HTML *0.3 per frame → for df frames use 1-(1-0.3)^df ≈ clamp
+				var k := 1.0 - pow(0.7, df)
+				em["x"] = float(em.get("x", 0)) + (p.global_position.x - float(em.get("x", 0))) * k
+				em["y"] = float(em.get("y", 0)) + ((p.global_position.y - 26.0) - float(em.get("y", 0))) * k
 		if float(em["life"]) > 0.0:
 			keep.append(em)
 	emotes = keep
@@ -410,8 +431,10 @@ func chain_lightning(sx: float, sy: float, dmg: float, jumps: int, col: String =
 				ms.swipe_fx.append(bolt.duplicate(true))
 
 func nade_boom(x: float, y: float) -> void:
-	## HTML nadeBoom
+	## HTML nadeBoom — raw chips (boss 2 / mobs 8), screen shake, cancel near bullets
 	CombatHelpers.burst(x, y, "#b6e34a")
+	if CombatHelpers:
+		CombatHelpers.screen_shake = maxf(CombatHelpers.screen_shake, 3.0)
 	if AudioBus:
 		AudioBus.sfx("bomb", 0.6)
 	for i in range(14):
@@ -428,11 +451,18 @@ func nade_boom(x: float, y: float) -> void:
 			var d := Vector2(x, y).distance_to(e.global_position)
 			if e.is_in_group("bosses"):
 				if d < 58.0 and e.has_method("take_damage"):
-					e.take_damage(2.0)
+					e.take_damage(2.0)  # raw, not shot muls
+					if "flash" in e:
+						e.flash = 4.0
 			elif d < 50.0 and e.has_method("take_damage"):
 				e.take_damage(8.0)
+				if "flash" in e:
+					e.flash = 5.0
 		var pool := _bullet_pool()
-		if pool and pool.has_method("clear_enemy_near"):
+		# HTML nadeBoom: pure filter + floaters (no point drops, no shell keep)
+		if pool and pool.has_method("despawn_enemy_near"):
+			pool.despawn_enemy_near(Vector2(x, y), 44.0, 10.0, 0.28)
+		elif pool and pool.has_method("clear_enemy_near"):
 			pool.clear_enemy_near(Vector2(x, y), 44.0)
 
 func enemy_explode(e: Node2D) -> void:
@@ -457,10 +487,16 @@ func enemy_explode(e: Node2D) -> void:
 			if o.global_position.distance_to(e.global_position) < 46.0 and o.has_method("take_damage"):
 				o.take_damage(6.0)
 		var pool := _bullet_pool()
-		if pool and pool.has_method("clear_enemy_near"):
+		# HTML enemyExplode: pure filter + floaters (no point drops)
+		if pool and pool.has_method("despawn_enemy_near"):
+			pool.despawn_enemy_near(e.global_position, 42.0, 12.0, 0.3)
+		elif pool and pool.has_method("clear_enemy_near"):
 			pool.clear_enemy_near(e.global_position, 42.0)
 	if e.has_method("take_damage"):
 		e.take_damage(9999.0)
+	# HTML: screenShake=Math.max(screenShake,3.5); sfx('hit')
+	if CombatHelpers:
+		CombatHelpers.screen_shake = maxf(CombatHelpers.screen_shake, 3.5)
 	if AudioBus:
 		AudioBus.sfx("hit")
 

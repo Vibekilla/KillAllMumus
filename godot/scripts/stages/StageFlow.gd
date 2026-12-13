@@ -20,8 +20,20 @@ var stage_no_death: bool = true
 var stage_no_bomb: bool = true
 var kills_this_stage: int = 0
 var stage_emblem_mark: int = 0
+## HTML bgSeed / bgHueSeed / bgPetals. One roll per loadStage, shared by every drawer.
+var bg_seed: float = 0.0
+var bg_hue_seed: float = 0.0
+var bg_petals: int = 5
+var bg_roll: int = 0
 
 const FRAME := 60.0
+
+func roll_stage_bg() -> void:
+	## HTML loadStage: bgSeed=random*2π; bgHueSeed=random*60-30; bgPetals=3+((random*4)|0)*2
+	bg_seed = randf() * TAU
+	bg_hue_seed = randf() * 60.0 - 30.0
+	bg_petals = 3 + (randi() % 4) * 2
+	bg_roll += 1
 
 func reset_run() -> void:
 	clear_portal = null
@@ -39,14 +51,80 @@ func reset_run() -> void:
 	kills_this_stage = 0
 	stage_emblem_mark = 0
 
-func on_stage_start() -> void:
+func on_stage_start(intro_frames: float = -1.0) -> void:
+	## HTML loadStage — reset field FX, burns, slowmo, items (not full newRun)
+	## introTimer: newRun/loadStage=140; advanceScreen after stageclear=120
+	## HTML: initPlayer(); run.bombs=Math.max(run.bombs,2); melee snap to loadout[0]
 	stage_no_death = true
 	stage_no_bomb = true
 	kills_this_stage = 0
 	stage_emblem_mark = P2Meta.new_emblems.size() if P2Meta else 0
 	clear_portal = null
 	clear_shop = null
-	intro_timer = 20.0 if GameState.speedrun else 140.0
+	clear_msg_t = 0.0
+	dialog = null
+	# HTML loadStage rolls the backdrop even when the stage index stays 0 (new run).
+	roll_stage_bg()
+	if GameState.speedrun:
+		intro_timer = 20.0
+	elif intro_frames >= 0.0:
+		intro_timer = intro_frames
+	else:
+		intro_timer = 140.0
+	GameState.set_meta("stage_cleared", false)
+	# HTML: run.bombs = Math.max(run.bombs, 2) every stage
+	GameState.bombs = maxi(GameState.bombs, 2)
+	if ItemSystem:
+		ItemSystem.items.clear()
+		ItemSystem.floaters.clear()
+		ItemSystem.emotes.clear()
+		ItemSystem.burns.clear()
+		ItemSystem.fx.clear()
+		ItemSystem.kills_this_stage = 0
+	if CombatHelpers:
+		if "particles" in CombatHelpers:
+			CombatHelpers.particles.clear()
+		if "score_texts" in CombatHelpers:
+			CombatHelpers.score_texts.clear()
+		if "melee_fx" in CombatHelpers:
+			CombatHelpers.melee_fx.clear()
+		if "fx" in CombatHelpers:
+			CombatHelpers.fx.clear()
+		if CombatHelpers.has_method("end_slowmo"):
+			CombatHelpers.end_slowmo()
+		elif GameState.has_meta("slowmo"):
+			GameState.remove_meta("slowmo")
+	# HTML initPlayer on each loadStage — bottom-center + iframe 120 (keeps shield/rapid)
+	if P2Meta and P2Meta.has_method("init_player"):
+		P2Meta.init_player()
+	# Clear player special FX + fire CD
+	var tree := get_tree()
+	if tree:
+		var pl = tree.get_first_node_in_group("player")
+		if pl and pl.get("specials") and pl.specials.has_method("clear_field"):
+			pl.specials.clear_field()
+		if pl and pl.get("fire_sys"):
+			# HTML loadStage: p.cd=0 only — do not zero global fire tick (braid/wave phase)
+			if pl.fire_sys.has_method("reset_stage_cd"):
+				pl.fire_sys.reset_stage_cd()
+			elif pl.fire_sys.has_method("reset_run"):
+				pl.fire_sys.fire_cd_frames = 0.0
+		if pl and pl.get("consumables") != null:
+			# HTML initPlayer zeros _eCd
+			if "e_cd" in pl.consumables:
+				pl.consumables.e_cd = 0.0
+			if "e_held" in pl.consumables:
+				pl.consumables.e_held = false
+		# Clear non-boss enemies and bullets (HTML loadStage)
+		for e in tree.get_nodes_in_group("enemies"):
+			if is_instance_valid(e) and not e.is_in_group("bosses"):
+				e.queue_free()
+		for b in tree.get_nodes_in_group("bosses"):
+			if is_instance_valid(b):
+				b.queue_free()
+		var pool = tree.get_first_node_in_group("bullet_pool")
+		if pool and pool.has_method("clear_all"):
+			pool.clear_all()
 
 func note_player_hit() -> void:
 	stage_no_death = false
@@ -66,8 +144,16 @@ func spawn_clear_gate() -> void:
 	clear_portal = {"x": pf.position.x + pf.size.x * 0.5, "y": pf.position.y + pf.size.y * 0.30}
 	clear_shop = {"x": pf.position.x + pf.size.x * 0.80, "y": pf.position.y + pf.size.y * 0.55}
 	clear_msg_t = 260.0
-	ProgressStore.progress["heads"] = int(ProgressStore.progress.get("heads", 0)) + 15
-	ProgressStore.queue_save()
+	# HTML: mumuHeads+=15; saveHeads() — boss head bounty
+	if ProgressStore:
+		if ProgressStore.has_method("set_heads"):
+			ProgressStore.set_heads(int(ProgressStore.heads()) + 15)
+		else:
+			ProgressStore.progress["heads"] = int(ProgressStore.progress.get("heads", 0)) + 15
+			if ProgressStore.has_method("save_heads"):
+				ProgressStore.save_heads()
+			else:
+				ProgressStore.queue_save()
 	if AudioBus:
 		AudioBus.sfx("win")
 	# stay in PLAY with field interactables
@@ -103,11 +189,43 @@ func leave_shop() -> void:
 	## HTML leaveShop — back to play (field with portal) unless from stageclear flow
 	if AudioBus:
 		AudioBus.sfx("item")
+	neutralize_inputs()
 	if shop_return == "stageclear":
 		# after stage clear screen → go intro next stage via advance
 		advance_from_shop()
 	else:
 		GameState.set_state(GameState.State.PLAY)
+
+func neutralize_inputs() -> void:
+	## HTML neutralizeInputs — clear keys + pointer.down + lastShiftTap so transition
+	## click/tap doesn't leak into fire, melee charge, item hold, or double-tap dash.
+	var tree := get_tree()
+	if tree == null:
+		return
+	var pl = tree.get_first_node_in_group("player")
+	if pl == null:
+		return
+	if pl.get("melee") != null and pl.melee:
+		if pl.melee.get("holding") != null:
+			pl.melee.holding = false
+		if pl.melee.get("charge") != null:
+			pl.melee.charge = 0.0
+	if pl.get("consumables") != null and pl.consumables:
+		if "e_held" in pl.consumables:
+			pl.consumables.e_held = false
+	# HTML lastShiftTap=-99 — next Focus cannot double-tap-dash off transition
+	if "_shift_tap_t" in pl:
+		pl._shift_tap_t = 999.0
+	# HTML keys[k]=false while the physical key may still be down. Godot action_release
+	# re-asserts next frame if Z/Space are held — latch until fully released.
+	pl.set_meta("neutralize_lmb", true)
+	pl.set_meta("neutralize_fire", true)
+	pl.set_meta("neutralize_melee", true)
+	if typeof(JoyPad) != TYPE_NIL and JoyPad.has_method("pup"):
+		JoyPad.pup()
+	for action in ["shoot", "melee", "bomb", "special", "item_use", "interact", "swap", "focus", "cycle_special"]:
+		if InputMap.has_action(action):
+			Input.action_release(action)
 
 func advance_from_shop() -> void:
 	GameState.stage_index += 1
@@ -132,9 +250,13 @@ func on_boss_defeated() -> void:
 	if P2Meta:
 		for i in range(stage_emblem_mark, P2Meta.new_emblems.size()):
 			earned.append(P2Meta.new_emblems[i])
+	# Prefer ItemSystem counter (kill_enemy path); StageFlow.note_kill kept in sync as mirror
+	var ks := kills_this_stage
+	if ItemSystem:
+		ks = maxi(ks, int(ItemSystem.kills_this_stage))
 	clear_info = {
 		"stage": GameState.stage_index,
-		"killsThisStage": kills_this_stage,
+		"killsThisStage": ks,
 		"total": GameState.total_kills,
 		"emblems": earned,
 	}
@@ -147,13 +269,18 @@ func advance_screen() -> void:
 	## HTML advanceScreen
 	match GameState.state:
 		GameState.State.INTRO:
+			# HTML: state='play'; neutralizeInputs()
+			neutralize_inputs()
 			GameState.set_state(GameState.State.PLAY)
 		GameState.State.STAGE_CLEAR:
-			# HTML: loadStage(idx+1); state=intro
+			# HTML: loadStage(idx+1); state=intro; introTimer=120
 			GameState.stage_index += 1
 			if GameState.stage_index >= DataRegistry.stages.size():
 				GameState.end_run(true)
 			else:
+				neutralize_inputs()
+				# begin_current_stage → on_stage_start; request 120-frame intro
+				set_meta("next_intro_frames", 120.0)
 				GameState.set_state(GameState.State.INTRO)
 		GameState.State.GAMEOVER, GameState.State.WIN:
 			GameState.start_run()
@@ -194,6 +321,9 @@ func bobina_say(text: String, frames: float = 60.0, hurt: bool = false) -> void:
 
 func tick_dialog(delta: float) -> void:
 	if dialog == null:
+		return
+	# HTML: dialog.timer-- is after p.dead early-return — freeze monologue/hurt line while down
+	if GameState.player_down:
 		return
 	dialog["timer"] = float(dialog.get("timer", 0)) - delta * FRAME
 	if float(dialog["timer"]) <= 0.0:
@@ -249,3 +379,55 @@ func tick(delta: float) -> void:
 
 func is_field_cleared() -> bool:
 	return bool(GameState.get_meta("stage_cleared", false)) and clear_portal != null
+
+func shop_buy_selected() -> void:
+	## HTML shop keyboard buy — same rules as FlowUI._shop_buy click path
+	var tree := get_tree()
+	if tree == null:
+		return
+	var flow = tree.get_first_node_in_group("flow_ui")
+	if flow == null:
+		# Main scene path
+		var main = tree.current_scene
+		if main:
+			flow = main.get_node_or_null("UI/FlowUI")
+	if flow and flow.has_method("_shop_buy"):
+		flow._shop_buy()
+		return
+	# Fallback without FlowUI drawers: buy via shop_btns snapshot if present
+	if shop_sel < 0 or shop_sel >= shop_btns.size():
+		return
+	var it: Dictionary = shop_btns[shop_sel] if shop_btns[shop_sel] is Dictionary else {}
+	if it.is_empty():
+		return
+	var heads := int(ProgressStore.progress.get("heads", 0))
+	var cost := int(it.get("cost", 0))
+	if bool(it.get("owned", false)):
+		shop_msg = "Already in your arsenal."
+		shop_msg_t = 90.0
+		if AudioBus:
+			AudioBus.sfx("hit")
+		return
+	if cost <= 0:
+		shop_msg = "Earn its Emblem to unlock this one."
+		shop_msg_t = 110.0
+		if AudioBus:
+			AudioBus.sfx("hit")
+		return
+	if heads < cost:
+		shop_msg = "Not enough heads — go bag more Mumus."
+		shop_msg_t = 120.0
+		if AudioBus:
+			AudioBus.sfx("hit")
+		return
+	ProgressStore.progress["heads"] = heads - cost
+	var su: Dictionary = ProgressStore.progress.get("shopUnlocks", {})
+	var typ := str(it.get("type", shop_tab))
+	var key := str(it.get("key", ""))
+	su["%s:%s" % [typ, key]] = true
+	ProgressStore.progress["shopUnlocks"] = su
+	ProgressStore.queue_save()
+	shop_msg = "Unlocked %s — equip it in your Arsenal!" % str(it.get("name", key))
+	shop_msg_t = 160.0
+	if AudioBus:
+		AudioBus.sfx("win")

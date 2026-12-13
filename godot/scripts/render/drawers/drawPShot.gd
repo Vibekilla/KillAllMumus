@@ -93,7 +93,9 @@ func drawPShot(s) -> void:
 		ctx.shadow_color("#7ed957")
 		ctx.shadow_blur(10)
 		ctx.fill_style("#d6ffb0")
-		ctx.fill_rect(-1.6, -8.0, 3.2, 16.0)
+		ctx.begin_path()
+		ctx.round_rect(-1.6, -8.0, 3.2, 16.0, 2)
+		ctx.fill()
 		ctx.fill_style("#3fbf2f")
 		ctx.fill_rect(-0.8, -8.0, 1.6, 16.0)
 		if ctx.has_method("clear_shadow"):
@@ -105,17 +107,26 @@ func drawPShot(s) -> void:
 		ctx.shadow_color("#b6e34a")
 		ctx.shadow_blur(8)
 		ctx.fill_style("#586a28")
-		ctx.begin_path()
-		ctx.arc(0, 0, 3.8, 0, 7)
-		ctx.fill()
+		if ctx.has_method("fill_circle"):
+			ctx.fill_circle(0, 0, 3.8)
+		else:
+			ctx.begin_path()
+			ctx.arc(0, 0, 3.8, 0, 7)
+			ctx.fill()
 		ctx.fill_style("#b6e34a")
-		ctx.begin_path()
-		ctx.arc(0, 0, 1.9, 0, 7)
-		ctx.fill()
+		if ctx.has_method("fill_circle"):
+			ctx.fill_circle(0, 0, 1.9)
+		else:
+			ctx.begin_path()
+			ctx.arc(0, 0, 1.9, 0, 7)
+			ctx.fill()
 		ctx.fill_style("#fff" if (tick % 4 < 2) else "#ffd27a")
-		ctx.begin_path()
-		ctx.arc(0, -4.6, 1.2, 0, 7)
-		ctx.fill()
+		if ctx.has_method("fill_circle"):
+			ctx.fill_circle(0, -4.6, 1.2)
+		else:
+			ctx.begin_path()
+			ctx.arc(0, -4.6, 1.2, 0, 7)
+			ctx.fill()
 		if ctx.has_method("clear_shadow"):
 			ctx.clear_shadow()
 		ctx.restore()
@@ -142,28 +153,10 @@ func drawPShot(s) -> void:
 		ctx.restore()
 		return
 	if bool(s.get("petal", false)):
-		# Lotus Petals — pink teardrop
+		# Lotus Petals — same teardrop. Baked sprite so the glow is not an ear-clip per petal.
 		ctx.rotate(atan2(vy, vx) + PI / 2.0 + float(tick) * 0.25)
-		ctx.shadow_color("#ff8ac0")
-		ctx.shadow_blur(8)
-		ctx.fill_style("#ffd0e6")
-		ctx.begin_path()
-		ctx.move_to(0, -5.6)
-		ctx.quadratic_curve_to(3.2, -1, 0, 4.2)
-		ctx.quadratic_curve_to(-3.2, -1, 0, -5.6)
-		ctx.fill()
-		ctx.fill_style("#ff5b9d")
-		ctx.begin_path()
-		ctx.move_to(0, -3)
-		ctx.quadratic_curve_to(1.4, -0.4, 0, 2.6)
-		ctx.quadratic_curve_to(-1.4, -0.4, 0, -3)
-		ctx.fill()
-		ctx.fill_style("#fff")
-		ctx.begin_path()
-		ctx.arc(0, -4.1, 0.7, 0, 7)
-		ctx.fill()
-		if ctx.has_method("clear_shadow"):
-			ctx.clear_shadow()
+		if ctx.has_method("draw_lotus_petal"):
+			ctx.draw_lotus_petal()
 		ctx.restore()
 		return
 	if bool(s.get("zap", false)):
@@ -188,11 +181,13 @@ func drawPShot(s) -> void:
 		ctx.restore()
 		return
 	if bool(s.get("laser", false)):
-		# Red Death — crimson bolt (HTML roundRect+fillRect; fill_rect only = reliable)
+		# HTML: shadowColor #ff3b5c shadowBlur 11; roundRect(-2,-9,4,18,2) then a 2px core.
 		ctx.shadow_color("#ff3b5c")
 		ctx.shadow_blur(11)
 		ctx.fill_style("#ffd2da")
-		ctx.fill_rect(-2.0, -9.0, 4.0, 18.0)
+		ctx.begin_path()
+		ctx.round_rect(-2.0, -9.0, 4.0, 18.0, 2)
+		ctx.fill()
 		ctx.fill_style("#ff2f52")
 		ctx.fill_rect(-1.0, -9.0, 2.0, 18.0)
 		if ctx.has_method("clear_shadow"):
@@ -238,13 +233,19 @@ func drawPShot(s) -> void:
 		ctx.shadow_color("#e0a060")
 		ctx.shadow_blur(7)
 		ctx.fill_style("#f2d3a6")
-		ctx.begin_path()
-		ctx.arc(0, 0, 3, 0, 7)
-		ctx.fill()
+		if ctx.has_method("fill_circle"):
+			ctx.fill_circle(0, 0, 3)
+		else:
+			ctx.begin_path()
+			ctx.arc(0, 0, 3, 0, 7)
+			ctx.fill()
 		ctx.fill_style("#c8813e")
-		ctx.begin_path()
-		ctx.arc(0, 0, 1.3, 0, 7)
-		ctx.fill()
+		if ctx.has_method("fill_circle"):
+			ctx.fill_circle(0, 0, 1.3)
+		else:
+			ctx.begin_path()
+			ctx.arc(0, 0, 1.3, 0, 7)
+			ctx.fill()
 		if ctx.has_method("clear_shadow"):
 			ctx.clear_shadow()
 		ctx.restore()

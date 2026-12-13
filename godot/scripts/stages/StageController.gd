@@ -21,7 +21,11 @@ func begin_current_stage() -> void:
 		return
 	_starting = true
 	if StageFlow:
-		StageFlow.on_stage_start()
+		var intro_f := -1.0
+		if StageFlow.has_meta("next_intro_frames"):
+			intro_f = float(StageFlow.get_meta("next_intro_frames"))
+			StageFlow.remove_meta("next_intro_frames")
+		StageFlow.on_stage_start(intro_f)
 	var stage: Dictionary = DataRegistry.get_stage(GameState.stage_index)
 	request_intro.emit(stage)
 	if bullet_pool:
@@ -59,7 +63,8 @@ func _spawn_boss(stage: Dictionary) -> void:
 	var boss = BossScene.instantiate()
 	var pf: Rect2 = Config.playfield()
 	get_parent().get_node("Playfield").add_child(boss)
-	boss.setup(bullet_pool, Vector2(pf.get_center().x, pf.position.y + 70), stage)
+	# HTML spawnBoss: enter from above PF (y = PF.y-40), ease to ty=PF.y+110
+	boss.setup(bullet_pool, Vector2(pf.get_center().x, pf.position.y - 40.0), stage)
 	boss.defeated.connect(func(_id):
 		# HTML spawnClearGate (portal + shop on field)
 		if StageFlow:

@@ -32,13 +32,20 @@ var _last_draw_tick: int = -1
 var _login_btn: Button
 var _auth_label: Label
 var _pointer_down = false
+var _chrome_vp: SubViewport
+var _chrome_host: Node2D
+var _chrome_key: String = ""
+var _chrome_ready: bool = false
+var _chrome_pending: bool = false
+var last_draw_usec: int = 0
+var _social_bar: Control = null
 
 func _ready() -> void:
 	# Hide Control stub children (VBox / Backdrop)
 	for c in get_children():
 		if c.name in ["VBox", "Backdrop"]:
 			c.visible = false
-	# HTML #bobinaAuth — centered above social strip (bottom ~52px on desktop)
+	# HTML #bobinaAuth — top-right of the title, clear of Start and the social chips
 	_auth_label = Label.new()
 	_auth_label.name = "CanvasAuthLabel"
 	_auth_label.add_theme_font_size_override("font_size", 11)
@@ -55,6 +62,9 @@ func _ready() -> void:
 	_login_btn.pressed.connect(_on_login_pressed)
 	add_child(_login_btn)
 	_layout_auth_chrome()
+	_social_bar = preload("res://scripts/ui/SocialBar.gd").new()
+	_social_bar.z_index = 5
+	add_child(_social_bar)
 
 	ctx = load("res://scripts/render/CanvasCompat.gd").new()
 	ctx.bind(self)
@@ -71,6 +81,11 @@ func _ready() -> void:
 		bob_cache = load("res://scripts/render/BobinaDrawCache.gd").new()
 		bob_cache.name = "BobinaDrawCache"
 		add_child(bob_cache)
+	if title_drawer.has_method("set_bob_cache"):
+		title_drawer.set_bob_cache(bob_cache)
+	title_drawer.skip_auth_chrome = true
+	_style_login_btn()
+	_ensure_title_chrome()
 	menus = load("res://scripts/ui/menu/draw_menus.gd").new()
 	menus.setup(ctx, model, bobina, bob_cache)
 
@@ -83,7 +98,43 @@ func _ready() -> void:
 		ApiClient.scores_failed.connect(_on_scores_failed)
 	GameState.state_changed.connect(_on_state)
 	_sync_visible(GameState.state)
+	# HTML simStep: if(state==='title') titleIdleT++; else titleIdleT=0
+	if SimClock and not SimClock.sim_tick.is_connected(_on_sim_tick):
+		SimClock.sim_tick.connect(_on_sim_tick)
 	queue_redraw()
+
+func _ensure_title_chrome() -> void:
+	if _chrome_vp != null:
+		return
+	_chrome_vp = SubViewport.new()
+	_chrome_vp.name = "TitleChromeVP"
+	_chrome_vp.transparent_bg = false
+	_chrome_vp.handle_input_locally = false
+	_chrome_vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
+	_chrome_vp.size = Vector2i(int(Config.W), int(Config.H))
+	add_child(_chrome_vp)
+	_chrome_host = Node2D.new()
+	_chrome_host.name = "TitleChromeHost"
+	_chrome_host.set_script(load("res://scripts/render/TitleChromeHost.gd"))
+	_chrome_vp.add_child(_chrome_host)
+	if _chrome_host.has_method("configure"):
+		_chrome_host.configure(ctx, title_drawer)
+
+func _title_chrome_key() -> String:
+	return "%s|%d|%d|%d|%d" % [
+		str(GameState.selected_outfit),
+		int(GameState.difficulty),
+		int(GameState.ng_plus),
+		int(ProgressStore.ng_unlocked) if ProgressStore else 0,
+		1 if _is_touch_ui() else 0,
+	]
+
+func _on_sim_tick(_dt: float) -> void:
+	## Fixed 60 Hz idle counter (HTML titleIdleT++) — not wall-clock FPS
+	if GameState.state == GameState.State.TITLE:
+		title_idle_t += 1.0
+	else:
+		title_idle_t = 0.0
 
 func _on_scores(scores: Array) -> void:
 	# Dual HUD-mini expression matrix owns lb_cache — ignore network overwrite
@@ -117,7 +168,9 @@ func _on_state(s: StringName) -> void:
 	elif st == GameState.State.ARSENAL:
 		model.ars_tab = "w"
 		model.ars_drag = null
-		model.arsenal_return = "title"
+		# Keep arsenal_return if caller set stageclear (HTML arsenalReturn)
+		if model.arsenal_return != "stageclear":
+			model.arsenal_return = "title"
 	elif st == GameState.State.LEADERBOARD:
 		if model and int(model.dual_hud_face) >= 0:
 			# Dual playtest supplies synthetic rows + expression matrix
@@ -131,11 +184,15 @@ func _on_state(s: StringName) -> void:
 
 func _sync_visible(st: GameState.State) -> void:
 	visible = st in MENU_STATES
-	# Auth is drawn on canvas (HTML #bobinaAuth) — hide Control stubs
+	# HTML #bobinaAuth is the title's top-right chip. Track controls live in the Sound card.
+	var on_title := visible and st == GameState.State.TITLE
 	if _login_btn:
-		_login_btn.visible = false
+		_login_btn.visible = on_title
 	if _auth_label:
 		_auth_label.visible = false
+	# HTML #social only on desktop title (touch uses SHOUTOUTS modal)
+	if _social_bar:
+		_social_bar.visible = visible and st == GameState.State.TITLE and not _is_touch_ui()
 
 func _is_touch_ui() -> bool:
 	## HTML body.touch class — force desktop layout under dual/playtest
@@ -145,47 +202,84 @@ func _is_touch_ui() -> bool:
 		return false
 	return DisplayServer.is_touchscreen_available()
 
+func _style_login_btn() -> void:
+	## HTML #bobinaAuth — compact pill in the title's top-right corner.
+	if _login_btn == null:
+		return
+	_login_btn.focus_mode = Control.FOCUS_NONE
+	_login_btn.z_index = 30
+	# flat=true skips the stylebox, so the pink pill never paints.
+	_login_btn.flat = false
+	var logged := ApiClient != null and ApiClient.authenticated
+	var sb := StyleBoxFlat.new()
+	sb.set_corner_radius_all(999)
+	sb.content_margin_left = 16
+	sb.content_margin_right = 16
+	sb.content_margin_top = 10
+	sb.content_margin_bottom = 10
+	sb.shadow_color = Color(0, 0, 0, 0.4)
+	sb.shadow_size = 6
+	sb.shadow_offset = Vector2(0, 2)
+	if logged:
+		sb.bg_color = Color(20.0 / 255.0, 8.0 / 255.0, 16.0 / 255.0, 0.88)
+		sb.border_color = Color(1.0, 122.0 / 255.0, 181.0 / 255.0)
+		sb.set_border_width_all(1)
+		_login_btn.add_theme_color_override("font_color", Color(1.0, 208.0 / 255.0, 228.0 / 255.0))
+	else:
+		# linear-gradient(180deg,#ff5b8d,#c42a5c). StyleBoxFlat is one fill;
+		# use the bright top stop so the pill reads like the HTML button.
+		sb.bg_color = Color(1.0, 91.0 / 255.0, 141.0 / 255.0)
+		sb.set_border_width_all(0)
+		_login_btn.add_theme_color_override("font_color", Color.WHITE)
+	for state_name in ["normal", "hover", "pressed", "focus", "disabled"]:
+		_login_btn.add_theme_stylebox_override(state_name, sb)
+	if FontBank and FontBank.ui_bold:
+		_login_btn.add_theme_font_override("font", FontBank.ui_bold)
+	_login_btn.add_theme_font_size_override("font_size", 13)
+
 func _layout_auth_chrome() -> void:
-	## Match HTML #bobinaAuth: centered, above #social strip (~28px chips)
+	## HTML #bobinaAuth sits in the title's top-right, clear of Start and the social strip.
 	if _login_btn == null or _auth_label == null:
 		return
-	var touch := _is_touch_ui()
-	var btn_w := 220.0
-	var btn_h := 26.0
-	var bottom := 10.0 if touch else 54.0  # desktop leaves room for social bar
-	_login_btn.size = Vector2(btn_w, btn_h)
-	_login_btn.position = Vector2((Config.W - btn_w) * 0.5, Config.H - bottom - btn_h)
-	_auth_label.size = Vector2(420, 16)
-	_auth_label.position = Vector2((Config.W - 420.0) * 0.5, _login_btn.position.y - 18.0)
+	_style_login_btn()
+	var btn_h := 34.0
+	var font: Font = FontBank.ui_bold if FontBank and FontBank.ui_bold else ThemeDB.fallback_font
+	var tw := font.get_string_size(_login_btn.text, HORIZONTAL_ALIGNMENT_LEFT, -1, 13).x
+	# Extra slack so the label is not ellipsized by the stylebox margins.
+	var btn_w := clampf(tw + 44.0, 168.0, 260.0)
+	var margin := 12.0
+	var y := 10.0
+	var x := Config.W - margin - btn_w
+	_login_btn.set_anchors_preset(Control.PRESET_TOP_LEFT)
+	_login_btn.offset_left = x
+	_login_btn.offset_top = y
+	_login_btn.offset_right = x + btn_w
+	_login_btn.offset_bottom = y + btn_h
+	_login_btn.custom_minimum_size = Vector2(btn_w, btn_h)
+	_auth_label.visible = false
 
 func _refresh_auth() -> void:
 	if _auth_label == null:
 		return
 	if ApiClient.authenticated:
 		_auth_label.text = "Signed in as @%s" % str(ApiClient.me.get("username", "Bobina"))
-		_login_btn.text = "Cloud sync ready"
+		_login_btn.text = _auth_label.text
 	else:
-		_auth_label.text = "Play as guest — or link Bobina for cloud saves"
+		# HTML guest paint is only the pink pill — no caption line.
+		_auth_label.text = ""
 		_login_btn.text = "Sign in with Bobina"
 	_layout_auth_chrome()
 
-func _process(delta: float) -> void:
+func _process(_delta: float) -> void:
 	if not visible:
 		return
-	if GameState.state == GameState.State.TITLE:
-		title_idle_t += delta * 60.0
+	# title_idle_t advances on SimClock (HTML titleIdleT++) — not display delta
 	# ctx/title_drawer can be null if CanvasCompat failed to load — guard hard
 	if ctx == null or title_drawer == null or menus == null:
 		return
 	var t: int = int(SimClock.sim_frame) if SimClock else int(title_drawer.tick) + 1
-	# Throttle full-canvas redraws to sim tick (~60 Hz) — was redrawing every render frame
-	if t == _last_draw_tick and GameState.state != GameState.State.TITLE:
-		return
-	# Title still needs idle animation, but only when tick advances
+	# One canvas pass per sim tick (~60 Hz) — HTML rAF. Chrome is a blit; Bobina is live.
 	if t == _last_draw_tick:
-		return
-	# Title drawBobina is very expensive — 30 Hz is enough for particles + idle bob
-	if GameState.state == GameState.State.TITLE and title_idle_t <= 1800.0 and (t % 2) != 0:
 		return
 	_last_draw_tick = t
 	if title_drawer.has_method("set_tick"):
@@ -194,11 +288,37 @@ func _process(delta: float) -> void:
 		menus.set_tick(t)
 	if bobina and bobina.has_method("set_tick"):
 		bobina.set_tick(t)
+	if GameState.state == GameState.State.TITLE:
+		var ck := _title_chrome_key()
+		if ck != _chrome_key:
+			_chrome_key = ck
+			_chrome_ready = false
+			title_drawer.set_menu_state({
+				"outfit": GameState.selected_outfit,
+				"tick": t,
+				"title_idle_t": title_idle_t,
+				"is_touch": _is_touch_ui(),
+				"difficulty": GameState.difficulty,
+				"ng_plus": GameState.ng_plus,
+				"ng_unlocked": ProgressStore.ng_unlocked,
+			})
+			if _chrome_host and _chrome_host.has_method("set_bake"):
+				_chrome_host.set_bake()
+			if _chrome_vp:
+				_chrome_vp.render_target_update_mode = SubViewport.UPDATE_ONCE
+			_chrome_pending = true
+		elif _chrome_pending:
+			_chrome_ready = true
+			_chrome_pending = false
+			if _chrome_vp:
+				_chrome_vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
 	queue_redraw()
 
 func _draw() -> void:
 	if ctx == null:
 		return
+	var t0 := Time.get_ticks_usec()
+	ctx.bind(self)
 	ctx.begin_frame()
 	model.reset_hits()
 	var t: int = int(SimClock.sim_frame) if SimClock else int(title_drawer.tick)
@@ -213,7 +333,12 @@ func _draw() -> void:
 				"ng_plus": GameState.ng_plus,
 				"ng_unlocked": ProgressStore.ng_unlocked,
 			})
-			title_drawer.drawTitle()
+			var tex: Texture2D = _chrome_vp.get_texture() if _chrome_vp else null
+			if _chrome_ready and tex != null:
+				draw_texture_rect(tex, Rect2(0, 0, Config.W, Config.H), false)
+				title_drawer.drawTitleLive()
+			else:
+				title_drawer.drawTitle()
 			model.title_btns = title_drawer.title_btns
 		GameState.State.OUTFITS:
 			menus.drawOutfits()
@@ -227,13 +352,14 @@ func _draw() -> void:
 			menus.drawLeaderboard()
 	if P2Meta.shoutouts_open:
 		_draw_shoutouts()
+	last_draw_usec = Time.get_ticks_usec() - t0
 
 func _gui_input(event: InputEvent) -> void:
 	if not visible:
 		return
 	# Shoot / Enter returns from submenus
 	if event is InputEventKey and event.pressed and not event.echo:
-		if event.is_action_pressed("shoot") or event.keycode == KEY_ENTER or event.keycode == KEY_ESCAPE:
+		if event.is_action_pressed("shoot") or event.keycode == KEY_ENTER:
 			if GameState.state == GameState.State.TITLE:
 				if title_idle_t > 1800.0:
 					_start()
@@ -273,7 +399,7 @@ func _on_pointer_down(p: Vector2) -> void:
 			return
 		for r in _shout_hits:
 			if MenuHelpers.in_btn(p, r):
-				OS.shell_open(str(r.get("url", "")))
+				MenuHelpers.open_url(str(r.get("url", "")))
 				return
 		P2Meta.close_shoutouts()
 		return
@@ -320,7 +446,8 @@ func _handle_title_click(p: Vector2) -> void:
 			if MenuHelpers.in_btn(p, s):
 				var url := str(s.get("url", ""))
 				if url != "":
-					OS.shell_open(url)
+					# window.open keeps this tab + YT lofi alive (HTML parity)
+					MenuHelpers.open_url(url)
 					_sfx("item")
 				return
 	for b in model.title_btns:
@@ -519,21 +646,30 @@ func _handle_lb(p: Vector2) -> void:
 		if MenuHelpers.in_btn(p, r):
 			var u = str(r.get("profileUrl", ""))
 			if u != "":
-				OS.shell_open(u)
+				MenuHelpers.open_url(u)
 			return
 	_return_title()
 
 func _exit_arsenal() -> void:
+	## HTML exitArsenal: arsDrag=null; state=arsenalReturn; sfx('item')
+	model.ars_drag = null
 	if model.arsenal_return == "stageclear":
 		GameState.set_state(GameState.State.STAGE_CLEAR)
+		_sfx("item")
 	else:
-		_return_title()
+		_return_title()  # sfx inside
 
 func _return_title() -> void:
 	GameState.return_to_title()
 	_sfx("item")
 
 func _start() -> void:
+	# Don't start under soundgate (HTML gate blocks all keys until dismiss)
+	var tree := get_tree()
+	if tree:
+		for n in tree.get_nodes_in_group("sound_gate"):
+			if n and n.has_method("is_blocking") and bool(n.is_blocking()):
+				return
 	start_pressed.emit()
 	_sfx("item")
 	GameState.start_run()

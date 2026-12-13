@@ -147,6 +147,8 @@ func consume_selected() -> bool:
 			CombatHelpers.flash("No %s left — buy some at the shop" % str(c.get("name", k)), 70.0)
 		return false
 
+var _edge_item_frame: int = -1
+
 func tick(delta: float) -> void:
 	## Tap item_use once to consume (3s cooldown). Works in cleared prep too.
 	if GameState.state != GameState.State.PLAY and GameState.state != GameState.State.STAGE_CLEAR:
@@ -157,13 +159,19 @@ func tick(delta: float) -> void:
 	e_held = false
 	e_t = 0.0
 	e_used = false
-	if Input.is_action_just_pressed("item_use"):
-		if e_cd > 0.0:
-			if AudioBus:
-				AudioBus.sfx("hit")
-			CombatHelpers.flash("⌛ Item cooling down — %ds" % int(ceili(e_cd / 60.0)), 60.0)
-		elif consume_selected():
-			e_cd = COOLDOWN_FRAMES
+	# SimClock catch-up: just_pressed stays true for whole display frame
+	var pf := Engine.get_process_frames()
+	if pf == _edge_item_frame:
+		return
+	if not Input.is_action_just_pressed("item_use"):
+		return
+	_edge_item_frame = pf
+	if e_cd > 0.0:
+		if AudioBus:
+			AudioBus.sfx("hit")
+		CombatHelpers.flash("⌛ Item cooling down — %ds" % int(ceili(e_cd / 60.0)), 60.0)
+	elif consume_selected():
+		e_cd = COOLDOWN_FRAMES
 
 func _apply_effect(key: String, p: Node = null) -> void:
 	## HTML CONSUMABLES[i].apply()
@@ -175,12 +183,13 @@ func _apply_effect(key: String, p: Node = null) -> void:
 		cap = CombatHelpers.power_cap()
 	match key:
 		"honeycomb":
-			if CombatHelpers:
-				CombatHelpers.gain_life()
+			# HTML: run.lives=Math.min(MAX_LIVES, lives+1) — not gainLife (which awards 50k at cap)
+			var max_l := CombatHelpers.MAX_LIVES if CombatHelpers else 9
+			GameState.lives = mini(max_l, GameState.lives + 1)
 		"wagyu":
-			if CombatHelpers:
-				for _i in range(3):
-					CombatHelpers.gain_life()
+			# HTML: +3 hearts clamped — never converts overflow to score
+			var max_w := CombatHelpers.MAX_LIVES if CombatHelpers else 9
+			GameState.lives = mini(max_w, GameState.lives + 3)
 		"bulltears":
 			# HTML: power +0.5 toward cap
 			GameState.power = minf(cap, GameState.power + 0.5)
@@ -222,6 +231,7 @@ func _apply_effect(key: String, p: Node = null) -> void:
 			if AudioBus:
 				AudioBus.sfx("power")
 		"wormhole":
+			# HTML: player.phaseT=180; sfx('warp'); screenShake=5
 			if p and is_instance_valid(p):
 				if "phase_t" in p:
 					p.phase_t = maxf(float(p.phase_t), 180.0)
@@ -229,6 +239,7 @@ func _apply_effect(key: String, p: Node = null) -> void:
 					p.set("phase_t", 180.0)
 			if CombatHelpers:
 				CombatHelpers.flash("🌀 WORMHOLE — PHASED!", 80.0)
+				CombatHelpers.screen_shake = maxf(CombatHelpers.screen_shake, 5.0)
 			if AudioBus:
 				AudioBus.sfx("warp")
 		_:

@@ -3,26 +3,57 @@ extends RefCounted
 
 var ctx
 var tick: int = 0
-var bg_seed: float = 1.7
+## HTML initials until the first loadStage roll (StageFlow.bg_roll).
+var bg_seed: float = 0.0
 var bg_hue_seed: float = 0.0
 var bg_petals: int = 5
+var _applied_roll: int = -1
 
 func setup(c) -> void:
 	ctx = c
-	bg_seed = randf() * TAU
-	bg_hue_seed = randf() * 40.0
-	bg_petals = 3 + randi() % 5
+	sync_seeds()
+
+func sync_seeds() -> void:
+	## Read the shared loadStage roll. Do not start a second RNG stream.
+	if StageFlow == null:
+		return
+	var roll := int(StageFlow.bg_roll)
+	if roll == _applied_roll:
+		return
+	_applied_roll = roll
+	if roll <= 0:
+		bg_seed = 0.0
+		bg_hue_seed = 0.0
+		bg_petals = 5
+		return
+	bg_seed = float(StageFlow.bg_seed)
+	bg_hue_seed = float(StageFlow.bg_hue_seed)
+	bg_petals = int(StageFlow.bg_petals)
+
+func reroll_seeds() -> void:
+	## HTML loadStage owns the roll. Calling this still shares that one stream.
+	if StageFlow and StageFlow.has_method("roll_stage_bg"):
+		StageFlow.roll_stage_bg()
+	sync_seeds()
 
 func set_tick(t: int) -> void:
 	tick = t
 
 func drawStageBg() -> void:
-	## HTML drawStageBg
+	## HTML drawStageBg — sc = stageTime||tick for motif scroll speed
+	sync_seeds()
 	var s = GameState.stage_index if GameState else 0
 	var sc = float(tick)
-	if StageFlow and StageFlow.get("kills_this_stage") != null:
-		# stageTime not always tracked; tick is fine for scroll
-		sc = float(tick)
+	# Prefer EnemySpawner.stage_time (HTML stageTime) when in play
+	var tree := Engine.get_main_loop() as SceneTree
+	if tree:
+		var sp = tree.get_first_node_in_group("enemy_spawner")
+		if sp == null and tree.root:
+			sp = tree.root.find_child("EnemySpawner", true, false)
+		if sp != null and sp.get("stage_time") != null:
+			var st := float(sp.stage_time)
+			if st > 0.0:
+				sc = st
 	var top = "#0b2412"
 	var bot = "#193f1f"
 	match s:

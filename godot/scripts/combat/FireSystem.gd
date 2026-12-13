@@ -7,15 +7,28 @@ const TEAM_PLAYER := 0
 var tick: int = 0
 var fire_cd_frames: float = 0.0
 
+func _ready() -> void:
+	# HTML `tick` / p.cd advance on fixed sim frames only (not display FPS)
+	if SimClock and not SimClock.sim_tick.is_connected(_on_sim_tick):
+		SimClock.sim_tick.connect(_on_sim_tick)
+
 func reset_run() -> void:
-	## Clear fire cooldown at run start (HTML p.cd = 0)
+	## HTML newRun / hard reset — zero fire tick + CD
 	tick = 0
 	fire_cd_frames = 0.0
 
-func _process(delta: float) -> void:
-	if GameState.state == GameState.State.PLAY:
-		tick += 1
-	fire_cd_frames = maxf(0.0, fire_cd_frames - delta * FRAME)
+func reset_stage_cd() -> void:
+	## HTML initPlayer/loadStage: p.cd=0 only — global tick continues (gatling/wave phase)
+	fire_cd_frames = 0.0
+
+func _on_sim_tick(_dt: float) -> void:
+	## HTML: one frame → tick++; if(p.cd>0) p.cd-- (gated by play update; frozen while dead)
+	if GameState.state != GameState.State.PLAY:
+		return
+	if GameState.player_down:
+		return
+	tick += 1
+	fire_cd_frames = maxf(0.0, fire_cd_frames - 1.0)
 
 func shot_level() -> int:
 	return CombatHelpers.shot_level() if CombatHelpers else clampi(int(floor(GameState.power)), 1, 5)
@@ -81,6 +94,7 @@ func _fire(player: Node2D, pool: Node, wep: String, focus: bool) -> void:
 	elif wep == "scatter":
 		var n3 = 3 + lv * 2
 		for i in n3:
+			# HTML: off=(i-(n-1)/2)*0.14 + (random-0.5)*0.06
 			var off = (float(i) - float(n3 - 1) * 0.5) * 0.14 + randf_range(-0.03, 0.03)
 			shot.call(off, 10.0 + randf() * 3.0, 1.0, {"life": 22.0})
 	elif wep == "gatling":
@@ -92,10 +106,13 @@ func _fire(player: Node2D, pool: Node, wep: String, focus: bool) -> void:
 			var pos = ppos + perp * lat + cax * 8.0
 			_spawn_pshot(pool, pos, cax * 20.0 * FRAME, 2.0, {"gat": true})
 	elif wep == "grenade":
+		# HTML: deliberate lobs; thud sfx
 		var n4 = 3 if lv >= 5 else (2 if lv >= 4 else 1)
 		for i in n4:
 			var off = (float(i) - float(n4 - 1) * 0.5) * 0.16
 			shot.call(off, 7.0 + lv * 0.4, 2.0 + floor(float(lv) / 2.0), {"nade": true, "life": 30.0 + lv * 3.0})
+		if AudioBus:
+			AudioBus.sfx("thud", 0.6)
 	elif wep == "voidripper":
 		var lanes = mini(5, 1 + int(floor(float(lv) / 1.2)))
 		var perp2 = Vector2(-sin(aim), cos(aim))
@@ -105,15 +122,21 @@ func _fire(player: Node2D, pool: Node, wep: String, focus: bool) -> void:
 			var pos = ppos + perp2 * lat + cax2 * 8.0
 			_spawn_pshot(pool, pos, cax2 * 15.0 * FRAME, 3.0 + lv, {"vrip": true, "pierce": true})
 	elif wep == "lotus":
+		# HTML fire(): n=6+lv*2, curl ±0.03, life 62 (optionShot uses 0.035/58)
 		var n5 = 6 + lv * 2
 		var spread = 1.5 + lv * 0.4
 		for i in n5:
 			var off = (float(i) - float(n5 - 1) * 0.5) * (spread / maxf(1.0, float(n5 - 1)))
-			shot.call(off, 6.2 + randf() * 1.4, 1.0, {"petal": true, "curl": (-1.0 if off < 0.0 else 1.0) * 0.03, "life": 62.0})
+			shot.call(off, 6.2 + randf() * 1.4, 1.0, {
+				"petal": true,
+				"curl": (-1.0 if off < 0.0 else 1.0) * 0.03,
+				"life": 62.0,
+			})
 	elif wep == "shock":
+		# HTML: off=(random-0.5)*(0.55+lv*0.09), spd 13+random*5, zap dmg 2
 		var n6 = 2 + lv
 		for i in n6:
-			var off = randf_range(-0.5, 0.5) * (0.55 + lv * 0.09)
+			var off = (randf() - 0.5) * (0.55 + float(lv) * 0.09)
 			shot.call(off, 13.0 + randf() * 5.0, 2.0, {"zap": true})
 	else:
 		# spread (default Emblem Amulets)
@@ -151,10 +174,13 @@ func option_offsets(lv: int) -> Array:
 	return arr
 
 func option_pos(player: Node2D, o: Dictionary) -> Vector2:
-	## HTML optionPos — map offset through Bobina body rotation so orbs lock when she turns
-	var face := float(player.get("face")) if player.get("face") != null else -PI / 2.0
-	if player.get("aim") != null and player.get("face") == null:
+	## HTML optionPos: rot=(p.face??-π/2)+π/2; x=p.x+c*ox-s*(oy+16); y=p.y-16+s*ox+c*(oy+16)
+	## Player stores travel heading as `aim` (HTML sets aim=face each frame).
+	var face := -PI / 2.0
+	if player.get("aim") != null:
 		face = float(player.aim)
+	elif player.get("face") != null:
+		face = float(player.face)
 	var rot := face + PI / 2.0
 	var c := cos(rot)
 	var s := sin(rot)
@@ -180,7 +206,8 @@ func option_shot(pool: Node, x: float, y: float, aim: float, wep: String) -> voi
 			spd = 11.0
 			extra = {"wv": 3.2, "wph": float(tick) * 0.4}
 		"scatter":
-			off = randf_range(-0.07, 0.07)
+			# HTML: off=(random-0.5)*0.14
+			off = (randf() - 0.5) * 0.14
 			spd = 10.0 + randf() * 3.0
 			extra = {"life": 22.0}
 		"gatling":
@@ -196,11 +223,13 @@ func option_shot(pool: Node, x: float, y: float, aim: float, wep: String) -> voi
 			dmg = 2.0
 			extra = {"vrip": true, "pierce": true}
 		"lotus":
-			off = randf_range(-0.35, 0.35)
+			# HTML optionShot: off=(random-0.5)*0.7, curl ±0.035, life 58
+			off = (randf() - 0.5) * 0.7
 			spd = 7.0
 			extra = {"petal": true, "curl": (-1.0 if off < 0.0 else 1.0) * 0.035, "life": 58.0}
 		"shock":
-			off = randf_range(-0.25, 0.25)
+			# HTML optionShot shock: j=(random-0.5)*0.5, spd 13+random*4
+			off = (randf() - 0.5) * 0.5
 			spd = 13.0 + randf() * 4.0
 			dmg = 2.0
 			extra = {"zap": true}

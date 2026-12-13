@@ -3,6 +3,7 @@ extends Control
 ## Must sit above HudCanvas (z) and center like HTML flex #pausescreen.
 
 const OverlayTheme = preload("res://scripts/ui/menu/OverlayTheme.gd")
+const MenuHelpers = preload("res://scripts/ui/menu/MenuHelpers.gd")
 
 @onready var music_slider: HSlider = %MusicSlider
 @onready var sfx_slider: HSlider = %SfxSlider
@@ -31,17 +32,29 @@ func _apply_html_chrome() -> void:
 	var dim := get_node_or_null("Dim") as ColorRect
 	var pc := panel as PanelContainer
 	OverlayTheme.apply_pause_card(pc, dim)
-	_center_panel(pc, 380.0)
-	var vbox := pc.get_node_or_null("VBox") as VBoxContainer if pc else null
+	var vbox := _pause_vbox(pc)
 	var title := (vbox.get_node_or_null("Title") if vbox else null) as Label
 	if title:
 		title.text = "⏸ PAUSED"
 		title.add_theme_color_override("font_color", Color.WHITE)
 		title.add_theme_font_size_override("font_size", 32)
+		if FontBank and FontBank.ui_bold:
+			title.add_theme_font_override("font", FontBank.ui_bold)
+		elif FontBank and FontBank.ui:
+			title.add_theme_font_override("font", FontBank.ui)
+		title.add_theme_color_override("font_shadow_color", Color(1.0, 0.353, 0.549, 0.55))
+		# HTML text-shadow does not grow the line box. A thick outline pushed Resume off 540p.
+		title.add_theme_constant_override("shadow_outline_size", 2)
+		title.add_theme_constant_override("shadow_offset_x", 0)
+		title.add_theme_constant_override("shadow_offset_y", 0)
 	OverlayTheme.style_label(music_label)
 	OverlayTheme.style_label(sfx_label)
 	OverlayTheme.style_label(follow_label)
 	OverlayTheme.style_label(speed_label)
+	OverlayTheme.split_value_row(music_label)
+	OverlayTheme.split_value_row(sfx_label)
+	OverlayTheme.split_value_row(follow_label)
+	OverlayTheme.split_value_row(speed_label)
 	OverlayTheme.style_slider(music_slider)
 	OverlayTheme.style_slider(sfx_slider)
 	OverlayTheme.style_slider(follow_slider)
@@ -53,17 +66,32 @@ func _apply_html_chrome() -> void:
 	OverlayTheme.style_button(resume, "primary")
 	if resume:
 		resume.add_theme_font_size_override("font_size", 18)
-		resume.custom_minimum_size.y = 48
+		resume.custom_minimum_size.y = 52
 		resume.text = "▶ RESUME"
-	OverlayTheme.style_button(display, "ghost")
+	var sound_btn := (vbox.get_node_or_null("SoundBtn") if vbox else null) as Button
+	if vbox and sound_btn == null:
+		sound_btn = Button.new()
+		sound_btn.name = "SoundBtn"
+		sound_btn.pressed.connect(_on_sound)
+		vbox.add_child(sound_btn)
+		if display:
+			vbox.move_child(sound_btn, display.get_index())
+	OverlayTheme.style_button(sound_btn, "cyan")
+	if sound_btn:
+		sound_btn.text = "🔊 Sound"
+		sound_btn.custom_minimum_size.y = 44
+	OverlayTheme.style_button(display, "cyan")
 	if display:
 		display.text = "🖥 Display"
-	OverlayTheme.style_button(keybinds, "ghost")
+		display.custom_minimum_size.y = 44
+	OverlayTheme.style_button(keybinds, "cyan")
 	if keybinds:
 		keybinds.text = "🎮 Controls"
+		keybinds.custom_minimum_size.y = 44
 	OverlayTheme.style_button(menu, "ghost")
 	if menu:
 		menu.text = "⌂ RETURN TO MENU"
+		menu.custom_minimum_size.y = 46
 	# Section headers + hint (HTML .set-sec uppercase via CSS text-transform)
 	if vbox and vbox.get_node_or_null("SecAudio") == null:
 		var sa := Label.new()
@@ -71,14 +99,14 @@ func _apply_html_chrome() -> void:
 		sa.text = "AUDIO"
 		OverlayTheme.style_sec(sa)
 		vbox.add_child(sa)
-		vbox.move_child(sa, music_label.get_index() if music_label else 1)
+		vbox.move_child(sa, OverlayTheme.vbox_child(music_label).get_index() if music_label else 1)
 		var sm := Label.new()
 		sm.name = "SecMouse"
 		sm.text = "MOUSE"
 		OverlayTheme.style_sec(sm)
 		vbox.add_child(sm)
 		if follow_label:
-			vbox.move_child(sm, follow_label.get_index())
+			vbox.move_child(sm, OverlayTheme.vbox_child(follow_label).get_index())
 		var hint := Label.new()
 		hint.name = "Hint"
 		# HTML .ps-hint
@@ -87,7 +115,23 @@ func _apply_html_chrome() -> void:
 		hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		hint.add_theme_color_override("font_color", OverlayTheme.HINT)
 		hint.add_theme_font_size_override("font_size", 12)
+		if FontBank and FontBank.ui:
+			hint.add_theme_font_override("font", FontBank.ui)
 		vbox.add_child(hint)
+	_center_panel(pc, 380.0)
+
+func _pause_vbox(pc: PanelContainer = null) -> VBoxContainer:
+	if pc == null:
+		pc = panel as PanelContainer
+	if pc == null:
+		return null
+	var v := pc.get_node_or_null("VBox") as VBoxContainer
+	if v:
+		return v
+	var sc := pc.get_node_or_null("Scroll") as ScrollContainer
+	if sc:
+		return sc.get_node_or_null("VBox") as VBoxContainer
+	return null
 
 func _viewport_size() -> Vector2:
 	var vs := get_viewport().get_visible_rect().size if get_viewport() else Vector2.ZERO
@@ -121,8 +165,7 @@ func _center_panel(pc: PanelContainer, w: float) -> void:
 		if dim.get_parent() != self:
 			dim.reparent(self)
 		_fill_rect(dim, vs)
-		dim.color = Color(6.0 / 255.0, 4.0 / 255.0, 10.0 / 255.0, 0.72)
-		dim.mouse_filter = Control.MOUSE_FILTER_STOP
+		OverlayTheme.apply_dim(dim, "pause")
 		move_child(dim, 0)
 	# Drop CenterHost if present — absolute center is more reliable under SubViewport dual
 	var host := get_node_or_null("CenterHost")
@@ -139,24 +182,69 @@ func _center_panel(pc: PanelContainer, w: float) -> void:
 	pc.anchor_bottom = 0.0
 	pc.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	pc.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	# HTML .ps-card max-height ~92vh — fit content; prefer full buttons over broken scroll reparent
+	# HTML .ps-card max-height 92dvh and .set-row margins. Content taller than the card scrolls.
 	var max_h := vs.y * 0.92
-	# Undo any prior ScrollContainer wrap (broken dual attempts)
-	var scroll := pc.get_node_or_null("Scroll") as ScrollContainer
-	if scroll:
-		var inner := scroll.get_node_or_null("VBox") as VBoxContainer
-		if inner:
-			inner.reparent(pc)
-		scroll.queue_free()
+	var vbox := _pause_vbox(pc)
+	if vbox:
+		# Flat rows (label, then slider) need a tighter gap than HTML's per-row margin
+		# or Resume falls off the 540p card. 6px keeps Resume the last full control.
+		vbox.add_theme_constant_override("separation", 6)
+		for sl in [music_slider, sfx_slider, follow_slider, speed_slider]:
+			if sl:
+				sl.custom_minimum_size.y = 26
+		OverlayTheme.wrap_overflow_scroll(pc, vbox, w, max_h)
+		# 540p: Resume is the last full control. A bar plus a sliver of Display is not HTML.
+		_fit_resume_fold(pc, vbox, max_h)
 	pc.reset_size()
 	var ph := maxf(pc.get_combined_minimum_size().y, pc.size.y)
 	if ph < 120.0:
-		ph = 420.0
+		ph = 120.0
 	ph = minf(ph, max_h)
 	pc.custom_minimum_size = Vector2(w, 0)
 	pc.size = Vector2(w, ph)
 	pc.position = Vector2(roundf((vs.x - w) * 0.5), roundf((vs.y - ph) * 0.5))
 	move_child(pc, get_child_count() - 1)
+
+func _panel_chrome(pc: PanelContainer) -> float:
+	var sb := pc.get_theme_stylebox("panel") if pc else null
+	if sb == null:
+		return 30.0
+	return sb.get_margin(SIDE_TOP) + sb.get_margin(SIDE_BOTTOM)
+
+func _fit_resume_fold(pc: PanelContainer, vbox: VBoxContainer, max_h: float) -> void:
+	_fit_pause_card(pc, vbox, max_h, 0)
+
+func _fit_pause_card(pc: PanelContainer, vbox: VBoxContainer, max_h: float, attempt: int) -> void:
+	## After layout, end the card on Resume. Display stays one scroll away, with no bar.
+	if not is_instance_valid(pc) or not is_instance_valid(vbox):
+		return
+	var scroll := pc.get_node_or_null("Scroll") as ScrollContainer
+	if scroll == null:
+		return
+	var resume := vbox.get_node_or_null("ResumeBtn") as Control
+	if resume == null or resume.position.y < 1.0:
+		if attempt < 4:
+			_fit_pause_card.bind(pc, vbox, max_h, attempt + 1).call_deferred()
+		return
+	var cap := maxf(120.0, max_h - _panel_chrome(pc))
+	var content_h := vbox.get_combined_minimum_size().y
+	var through := resume.position.y + resume.size.y
+	if content_h <= cap + 1.0:
+		scroll.custom_minimum_size.y = content_h
+		scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+		scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+		return
+	var fold := minf(through, cap)
+	scroll.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+	scroll.custom_minimum_size.y = fold
+	scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_NEVER
+	var chrome := _panel_chrome(pc)
+	var ph := minf(max_h, chrome + fold)
+	var w := pc.custom_minimum_size.x if pc.custom_minimum_size.x > 8.0 else pc.size.x
+	pc.custom_minimum_size = Vector2(w, 0)
+	pc.size = Vector2(w, ph)
+	var vs := _viewport_size()
+	pc.position = Vector2(roundf((vs.x - w) * 0.5), roundf((vs.y - ph) * 0.5))
 
 func _on_state(_s: StringName) -> void:
 	var paused := GameState.state == GameState.State.PAUSED
@@ -184,10 +272,8 @@ func _sync_ui() -> void:
 		music_slider.value = music_v
 	if sfx_slider:
 		sfx_slider.value = sfx_v
-	if music_label:
-		music_label.text = "🎵 Music Volume  %d%%" % int(round(music_v))
-	if sfx_label:
-		sfx_label.text = "🔊 Sound FX  %d%%" % int(round(sfx_v))
+	OverlayTheme.set_row_value(music_label, "🎵 Music Volume", "%d%%" % int(round(music_v)))
+	OverlayTheme.set_row_value(sfx_label, "🔊 Sound FX", "%d%%" % int(round(sfx_v)))
 	var follow := float(st.get("follow", Config.mouse_follow))
 	if follow <= 1.0:
 		follow *= 100.0
@@ -202,9 +288,9 @@ func _sync_ui() -> void:
 
 func _refresh_mouse_labels() -> void:
 	if follow_label and follow_slider:
-		follow_label.text = "Cursor Follow Tightness  %d%%" % int(follow_slider.value)
+		OverlayTheme.set_row_value(follow_label, "Cursor Follow Tightness", "%d%%" % int(follow_slider.value))
 	if speed_label and speed_slider:
-		speed_label.text = "Movement Speed  %.2f×" % (speed_slider.value / 100.0)
+		OverlayTheme.set_row_value(speed_label, "Movement Speed", "%.2f×" % (speed_slider.value / 100.0))
 
 func _save_setting(key: String, v) -> void:
 	var st: Dictionary = ProgressStore.progress.get("settings", {}) if ProgressStore else {}
@@ -222,15 +308,13 @@ func _on_music(v: float) -> void:
 		MusicBridge.set_volume(clampf(v / 100.0, 0.0, 1.0))
 		if v > 0.5 and not MusicBridge.enabled:
 			MusicBridge.play()
-	if music_label:
-		music_label.text = "🎵 Music Volume  %d%%" % int(round(v))
+	OverlayTheme.set_row_value(music_label, "🎵 Music Volume", "%d%%" % int(round(v)))
 	_save_setting("music", v)
 
 func _on_sfx(v: float) -> void:
 	if AudioBus:
 		AudioBus.set_sfx_volume(v / 100.0)
-	if sfx_label:
-		sfx_label.text = "🔊 Sound FX  %d%%" % int(round(v))
+	OverlayTheme.set_row_value(sfx_label, "🔊 Sound FX", "%d%%" % int(round(v)))
 	_save_setting("sfx", v)
 
 func _on_follow(v: float) -> void:
@@ -246,6 +330,9 @@ func _on_speed(v: float) -> void:
 func _unhandled_input(event: InputEvent) -> void:
 	if GameState.state != GameState.State.PAUSED:
 		return
+	# HTML anyModalOpen swallows pause keys and the outside-card click while Controls is up.
+	if MenuHelpers and MenuHelpers.any_modal_open():
+		return
 	if event is InputEventKey and event.pressed and not event.echo:
 		if event.keycode == KEY_M:
 			_on_menu()
@@ -255,7 +342,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			if help and help.has_method("open_help"):
 				help.open_help()
 			get_viewport().set_input_as_handled()
-		elif event.is_action_pressed("pause") or event.keycode == KEY_ESCAPE or event.keycode == KEY_P:
+		elif event.is_action_pressed("pause") or event.keycode == KEY_P:
 			_on_resume()
 			get_viewport().set_input_as_handled()
 	# HTML: tap outside card resumes
@@ -271,6 +358,13 @@ func _on_resume() -> void:
 	if AudioBus:
 		AudioBus.sfx("item")
 
+func _on_sound() -> void:
+	var sm = get_parent().get_node_or_null("SoundMenu") if get_parent() else null
+	if sm == null:
+		sm = get_tree().get_first_node_in_group("sound_menu") if get_tree() else null
+	if sm and sm.has_method("open_menu"):
+		sm.open_menu()
+
 func _on_display() -> void:
 	var dm = get_parent().get_node_or_null("DisplayMenu") if get_parent() else null
 	if dm:
@@ -278,7 +372,9 @@ func _on_display() -> void:
 
 func _on_keybinds() -> void:
 	var kb = get_parent().get_node_or_null("KeybindsMenu") if get_parent() else null
-	if kb:
+	if kb and kb.has_method("open_menu"):
+		kb.open_menu()
+	elif kb:
 		kb.visible = true
 
 func _on_menu() -> void:

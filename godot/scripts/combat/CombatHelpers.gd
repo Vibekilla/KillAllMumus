@@ -4,6 +4,7 @@ extends Node
 const MAX_LIVES := 9
 const MAX_BOMBS := 5
 const KILL_EXTEND := 50
+const FRAME := 60.0
 
 var particles: Array = []  # {x,y,vx,vy,life,c}
 var score_texts: Array = []  # {x,y,txt,color,life}
@@ -17,6 +18,24 @@ var slow_mob_w: bool = true
 var slow_elite_w: bool = true
 var slow_boss_w: bool = true
 
+func _ready() -> void:
+	# HTML flashMsg decrements even while paused (update() ticks it before pause return)
+	process_mode = Node.PROCESS_MODE_ALWAYS
+
+func _process(delta: float) -> void:
+	## Only when SimClock is frozen (pause) — avoid double-tick during PLAY
+	if GameState == null:
+		return
+	if GameState.state == GameState.State.PAUSED:
+		_tick_flash(delta * FRAME)
+
+func _tick_flash(df: float) -> void:
+	## HTML: if(flashMsg){ flashMsg.t--; } — runs before death/pause early returns
+	if flash_msg.has("t"):
+		flash_msg["t"] = float(flash_msg.get("t", 0.0)) - df
+		if float(flash_msg["t"]) <= 0.0:
+			flash_msg = {}
+
 func start_slowmo(frames: float = 300.0) -> void:
 	## HTML sp.key==='sixth' → slowmoT=300
 	GameState.set_meta("slowmo", frames)
@@ -29,6 +48,17 @@ func start_slowmo(frames: float = 300.0) -> void:
 	screen_shake = maxf(screen_shake, 5.0)
 	if AudioBus:
 		AudioBus.sfx("power")
+
+func end_slowmo() -> void:
+	## HTML loadStage: slowmoT=0
+	if GameState and GameState.has_meta("slowmo"):
+		GameState.remove_meta("slowmo")
+	slow_acc = 0.0
+	slow_acc_e = 0.0
+	slow_acc_b = 0.0
+	slow_mob_w = true
+	slow_elite_w = true
+	slow_boss_w = true
 
 func tick_slowmo() -> void:
 	## Call once per sim frame (HTML update loop before enemies/bullets)
@@ -197,7 +227,7 @@ func flash(txt: String, t: float = 70.0) -> void:
 	flash_msg = {"t": t, "txt": txt}
 
 func add_power(a: float) -> void:
-	## HTML addPower
+	## HTML addPower — pop + flash on level-up only (no sfx in HTML)
 	var before = shot_level()
 	GameState.power = minf(power_cap(), GameState.power + a * power_gain_mul())
 	var lv = shot_level()
@@ -210,8 +240,6 @@ func add_power(a: float) -> void:
 			flash("★ MAX POWER — LV%d ★" % lv, 70.0)
 		else:
 			flash("POWER UP", 70.0)
-		if AudioBus:
-			AudioBus.sfx("power")
 
 func gain_life() -> void:
 	## HTML gainLife
@@ -271,7 +299,7 @@ func cycle_special() -> void:
 	flash("SPECIAL ▸ " + nm, 60.0)
 
 func nearest_target(x: float, y: float) -> Node2D:
-	## HTML nearestTarget
+	## HTML nearestTarget — enemies + boss if !dead && intro<=0
 	var tree = get_tree()
 	if tree == null:
 		return null
@@ -281,6 +309,15 @@ func nearest_target(x: float, y: float) -> Node2D:
 	for e in tree.get_nodes_in_group("enemies"):
 		if not is_instance_valid(e):
 			continue
+		# skip dead mobs (still in tree for a frame)
+		if e.get("hp") != null and float(e.get("hp")) <= 0.0:
+			continue
+		# HTML: boss only if !dead && intro<=0
+		if e.is_in_group("bosses"):
+			if e.get("dead") != null and bool(e.get("dead")):
+				continue
+			if e.get("intro") != null and float(e.get("intro")) > 0.0:
+				continue
 		var d = origin.distance_squared_to(e.global_position)
 		if d < bd:
 			bd = d
@@ -293,12 +330,18 @@ func line_time(text: String) -> float:
 
 func tick_fx(delta: float) -> void:
 	# HTML sim is frame-based @60; scale by df frames elapsed
-	var df = delta * 60.0
+	var df = delta * FRAME
+	# HTML: flashMsg.t-- runs BEFORE p.dead early-return — keep toast alive during death window
+	_tick_flash(df)
+	# HTML: death early-return freezes particles/score pops/meleeFx (only updateItems runs)
+	if GameState.player_down:
+		return
 	var keep_p: Array = []
 	for p in particles:
-		# per-frame velocity (HTML particles push vx in px/frame)
+		# HTML: q.x+=q.vx; q.y+=q.vy; q.vy+=0.12; q.life--
 		p["x"] = float(p.get("x", 0)) + float(p.get("vx", 0)) * df
 		p["y"] = float(p.get("y", 0)) + float(p.get("vy", 0)) * df
+		p["vy"] = float(p.get("vy", 0)) + 0.12 * df
 		p["life"] = float(p.get("life", 0)) - df
 		if float(p["life"]) > 0.0:
 			keep_p.append(p)
@@ -310,10 +353,17 @@ func tick_fx(delta: float) -> void:
 		if float(s["life"]) > 0.0:
 			keep_s.append(s)
 	score_texts = keep_s
-	if flash_msg.has("t"):
-		flash_msg["t"] = float(flash_msg.get("t", 0)) - df
-		if float(flash_msg["t"]) <= 0.0:
-			flash_msg = {}
+	# HTML: for(const f of meleeFx) f.t++; meleeFx=meleeFx.filter(f=>f.t<f.life)
+	# Rings/bolts land in CombatHelpers.melee_fx (dash land, shockwall, chain) — must age out
+	var keep_m: Array = []
+	for f in melee_fx:
+		if typeof(f) != TYPE_DICTIONARY:
+			continue
+		f["t"] = float(f.get("t", 0.0)) + df
+		var life := float(f.get("life", 16.0))
+		if float(f["t"]) < life:
+			keep_m.append(f)
+	melee_fx = keep_m
 
 func boss_dmg_mul() -> float:
 	## HTML bossDmgMul: 1 - min(0.55, (power-1)*0.11)

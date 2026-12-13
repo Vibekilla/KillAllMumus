@@ -1,0 +1,99 @@
+[gd_scene load_steps=2 format=3 uid="uid://soundmenu01"]
+
+[ext_resource type="Script" path="res://scripts/ui/SoundMenu.gd" id="1"]
+
+[node name="SoundMenu" type="Control"]
+process_mode = 3
+layout_mode = 3
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+mouse_filter = 0
+script = ExtResource("1")
+
+[node name="Dim" type="ColorRect" parent="."]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+mouse_filter = 0
+color = Color(0.024, 0.016, 0.047, 0.94)
+
+[node name="Center" type="CenterContainer" parent="."]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+mouse_filter = 2
+
+[node name="Panel" type="PanelContainer" parent="Center"]
+layout_mode = 2
+mouse_filter = 0
+custom_minimum_size = Vector2(440, 0)
+
+[node name="VBox" type="VBoxContainer" parent="Center/Panel"]
+layout_mode = 2
+theme_override_constants/separation = 4
+
+[node name="Title" type="Label" parent="Center/Panel/VBox"]
+layout_mode = 2
+theme_override_font_sizes/font_size = 22
+text = "🔊 SOUND"
+horizontal_alignment = 1
+
+[node name="Sub" type="Label" parent="Center/Panel/VBox"]
+layout_mode = 2
+theme_override_font_sizes/font_size = 12
+text = "Volume, playlist & the track that's on"
+horizontal_alignment = 1
+autowrap_mode = 3
+
+[node name="SecMusic" type="Label" parent="Center/Panel/VBox"]
+layout_mode = 2
+text = "MUSIC"
+
+[node name="MusicLabel" type="Label" parent="Center/Panel/VBox"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "🎵 Music Volume  100%"
+
+[node name="MusicSlider" type="HSlider" parent="Center/Panel/VBox"]
+unique_name_in_owner = true
+layout_mode = 2
+max_value = 100.0
+step = 1.0
+value = 100.0
+
+[node name="HintMusic" type="Label" parent="Center/Panel/VBox"]
+layout_mode = 2
+text = "Bobina's lofi playlist. Previous and next keep shuffle on."
+autowrap_mode = 3
+
+[node name="SecSfx" type="Label" parent="Center/Panel/VBox"]
+layout_mode = 2
+text = "EFFECTS"
+
+[node name="SfxLabel" type="Label" parent="Center/Panel/VBox"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "🔊 Sound FX  90%"
+
+[node name="SfxSlider" type="HSlider" parent="Center/Panel/VBox"]
+unique_name_in_owner = true
+layout_mode = 2
+max_value = 100.0
+step = 1.0
+value = 90.0
+
+[node name="HintSfx" type="Label" parent="Center/Panel/VBox"]
+layout_mode = 2
+text = "Shots, hits, pickups and jingles."
+autowrap_mode = 3
+
+[node name="CloseBtn" type="Button" parent="Center/Panel/VBox"]
+layout_mode = 2
+text = "Done"
+
+[connection signal="value_changed" from="Center/Panel/VBox/MusicSlider" to="." method="_on_music"]
+[connection signal="value_changed" from="Center/Panel/VBox/SfxSlider" to="." method="_on_sfx"]
+[connection signal="pressed" from="Center/Panel/VBox/CloseBtn" to="." method="close_menu"]

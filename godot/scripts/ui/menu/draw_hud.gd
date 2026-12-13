@@ -8,6 +8,18 @@ var tick: int = 0
 var W: float = 960.0
 var H: float = 540.0
 var _stage_bg_drawer = null
+var _kb_cache: Dictionary = {}
+var _kb_cache_tick: int = -999
+
+func _kb(action: String) -> String:
+	if tick != _kb_cache_tick:
+		_kb_cache.clear()
+		_kb_cache_tick = tick
+	if _kb_cache.has(action):
+		return str(_kb_cache[action])
+	var s := MenuHelpers.kb(action)
+	_kb_cache[action] = s
+	return s
 
 func setup(c) -> void:
 	ctx = c
@@ -200,29 +212,33 @@ func drawBossAmbience() -> void:
 	if mhp != null and hp != null and float(mhp) > 0.0:
 		rage += (1.0 - float(hp) / float(mhp)) * 0.5
 	rage = minf(1.6, rage)
-	# Dual stills: calm portrait (HTML dual has only a soft vignette)
+	# dual_freeze only stabilizes boss AI pose — HTML dual stills still draw full mandala
 	var dual_soft := boss.has_meta("dual_freeze") and bool(boss.get_meta("dual_freeze"))
 	if dual_soft:
-		rage = 0.35
+		rage = maxf(0.55, rage * 0.85)  # slightly calmer, never skip mandala
 	var spd := 1.0 + rage * 0.5
 	var t := float(tick)
 	ctx.save()
 	ctx.begin_path()
 	ctx.rect(pf.position.x, pf.position.y, pf.size.x, pf.size.y)
 	ctx.clip()
-	# 1) darken field — use rgba so we never depend on HSL stroke path for the heavy fill
-	var crgb: Array = _hex_rgb(col_s)
-	var dim_a := 0.22 + 0.12 * rage
-	ctx.fill_style("rgba(%d,%d,%d,%s)" % [
-		int(float(crgb[0]) * 0.12), int(float(crgb[1]) * 0.08), int(float(crgb[2]) * 0.06), str(dim_a)
-	])
+	# 1) DARKEN field — HTML radial boss-hued vignette + subtle overall dim
+	if ctx.has_method("createRadialGradient"):
+		var vg = ctx.createRadialGradient(cx, cy, H * 0.14, cx, cy, H * 0.92)
+		vg.add_color_stop(0, "rgba(0,0,0,0)")
+		vg.add_color_stop(0.68, _hsla_rgba(bh, 0.60, 0.05, 0.26 + 0.14 * rage))
+		vg.add_color_stop(1, _hsla_rgba(bh, 0.68, 0.03, 0.58 + 0.14 * rage))
+		ctx.fill_style(vg)
+		ctx.fill_rect(pf.position.x, pf.position.y, pf.size.x, pf.size.y)
+	else:
+		var crgb: Array = _hex_rgb(col_s)
+		var dim_a := 0.22 + 0.12 * rage
+		ctx.fill_style("rgba(%d,%d,%d,%s)" % [
+			int(float(crgb[0]) * 0.12), int(float(crgb[1]) * 0.08), int(float(crgb[2]) * 0.06), str(dim_a)
+		])
+		ctx.fill_rect(pf.position.x, pf.position.y, pf.size.x, pf.size.y)
+	ctx.fill_style("rgba(3,1,6,%s)" % str(0.1 + 0.12 * rage))
 	ctx.fill_rect(pf.position.x, pf.position.y, pf.size.x, pf.size.y)
-	ctx.fill_style("rgba(3,1,6,%s)" % str(0.12 + 0.1 * rage))
-	ctx.fill_rect(pf.position.x, pf.position.y, pf.size.x, pf.size.y)
-	# Dual portrait stills: vignette only (HTML dual is nearly plain field + boss)
-	if dual_soft:
-		ctx.restore()
-		return
 	# Clear any leaked portrait shadows before thin ambience strokes
 	if ctx.has_method("shadow_blur"):
 		ctx.shadow_blur(0)
@@ -688,7 +704,7 @@ func _draw_panel_landscape() -> void:
 	if pfrac > 0.04 and pw > 4.0:
 		ctx.save()
 		ctx.global_composite_operation("lighter")
-		var nfl := maxi(1, int(floor(pw / 6.0)))
+		var nfl := clampi(int(floor(pw / 18.0)), 1, 10)
 		for i in range(nfl):
 			var fx := x + 18 + float(i) * 6.0
 			var fh := (2.5 + pfrac * 8.0) * (0.5 + 0.5 * absf(sin(float(tick) * 0.32 + float(i) * 1.2)))
@@ -746,7 +762,7 @@ func _draw_panel_landscape() -> void:
 		ctx.fill_style("#6a5a72")
 		ctx.font("9px monospace")
 		ctx.text_align("right")
-		ctx.fill_text("[%s] swap" % MenuHelpers.kb("swap"), x + w - 14, cy + 13)
+		ctx.fill_text("[%s] swap" % _kb("swap"), x + w - 14, cy + 13)
 		ctx.text_align("left")
 	cy += 28
 	# SPECIAL meter + chips
@@ -776,7 +792,7 @@ func _draw_panel_landscape() -> void:
 		ctx.fill_style("#fff" if (int(floorf(float(tick) / 8.0)) % 2) != 0 else sp_col)
 		ctx.font("bold 8px monospace")
 		ctx.text_align("center")
-		ctx.fill_text("READY! [%s]" % MenuHelpers.kb("special"), x + 16 + (w - 32) / 2.0, cy + 7.5)
+		ctx.fill_text("READY! [%s]" % _kb("special"), x + 16 + (w - 32) / 2.0, cy + 7.5)
 		ctx.text_align("left")
 	cy += 18
 	if GameState.specials.size() > 0:
@@ -806,7 +822,7 @@ func _draw_panel_landscape() -> void:
 			ctx.fill_style("#6a5a72")
 			ctx.font("9px monospace")
 			ctx.text_align("right")
-			ctx.fill_text("[%s] cycle" % MenuHelpers.kb("cycle"), x + w - 14, cy + 13)
+			ctx.fill_text("[%s] cycle" % _kb("cycle"), x + w - 14, cy + 13)
 			ctx.text_align("left")
 		cy += 28
 	# MELEE row
@@ -839,7 +855,7 @@ func _draw_panel_landscape() -> void:
 		ctx.fill_style("#6a5a72")
 		ctx.font("8px monospace")
 		ctx.text_align("center")
-		var tip := "MELEE btn: hold · MEL⇄ switch" if (JoyPad and JoyPad.touch_ui_on) else "[%s] swipe · hold · [%s] switch" % [MenuHelpers.kb("melee"), MenuHelpers.kb("meleeswap")]
+		var tip := "MELEE btn: hold · MEL⇄ switch" if (JoyPad and JoyPad.touch_ui_on) else "[%s] swipe · hold · [%s] switch" % [_kb("melee"), _kb("meleeswap")]
 		ctx.fill_text(tip, x + 16 + (w - 32) / 2.0, cy + 4.6)
 		ctx.text_align("left")
 	cy += 13
@@ -871,7 +887,7 @@ func _draw_panel_landscape() -> void:
 			ctx.fill_style("#6a5a72")
 			ctx.font("9px monospace")
 			ctx.text_align("right")
-			ctx.fill_text("[%s] switch" % MenuHelpers.kb("meleeswap"), x + w - 14, cy + 13)
+			ctx.fill_text("[%s] switch" % _kb("meleeswap"), x + w - 14, cy + 13)
 			ctx.text_align("left")
 		cy += 28
 	# ITEMS / consumables row
@@ -919,10 +935,16 @@ func _draw_panel_landscape() -> void:
 			ctx.stroke_style("#fff")
 			ctx.line_width(1.2)
 			ctx.stroke()
-		ctx.fill_style("#1a0e14" if csel else "#d8c8e0")
-		ctx.font("bold 11px monospace")
-		ctx.text_align("center")
-		ctx.fill_text(str(c.get("icon", "•")), ix + 15, cy + 13)
+		if ckey == "galaxygas":
+			ctx.save()
+			ctx.translate(ix + 15.0, cy + 9.0)
+			MenuHelpers.draw_galaxy_jar(ctx, 13.0)
+			ctx.restore()
+		else:
+			ctx.fill_style("#1a0e14" if csel else "#d8c8e0")
+			ctx.font("bold 11px monospace")
+			ctx.text_align("center")
+			ctx.fill_text(str(c.get("icon", "•")), ix + 15, cy + 13)
 		ctx.fill_style("#1a0e14" if csel else "#9fe0a4")
 		ctx.font("bold 8px monospace")
 		ctx.text_align("right")
@@ -942,7 +964,7 @@ func _draw_panel_landscape() -> void:
 	ctx.fill_style("#6a5a72")
 	ctx.font("9px monospace")
 	ctx.text_align("right")
-	ctx.fill_text("[%s] switch · [%s] use" % [MenuHelpers.kb("item_switch"), MenuHelpers.kb("item_use")], x + w - 14, cy + 13)
+	ctx.fill_text("[%s] switch · [%s] use" % [_kb("item_switch"), _kb("item_use")], x + w - 14, cy + 13)
 	ctx.text_align("left")
 	cy += 30
 	# LIVES + life-frag pips (cap at MAX_LIVES — HTML never exceeds 9)
@@ -1027,8 +1049,8 @@ func _draw_panel_landscape() -> void:
 		ctx.fill_text("Stick moves · hold FIRE to shoot", x + 16, footer_y - 30)
 		ctx.fill_text("MELEE · SPEC · BOMB · FOCUS (2× = dash)", x + 16, footer_y - 18)
 	else:
-		ctx.fill_text("Mouse/arrows move · HOLD %s fire" % MenuHelpers.kb("shoot"), x + 16, footer_y - 30)
-		ctx.fill_text("SHIFT focus · %s bomb · %s swap" % [MenuHelpers.kb("bomb"), MenuHelpers.kb("swap")], x + 16, footer_y - 18)
+		ctx.fill_text("Mouse/arrows move · HOLD %s fire" % _kb("shoot"), x + 16, footer_y - 30)
+		ctx.fill_text("SHIFT focus · %s bomb · %s swap" % [_kb("bomb"), _kb("swap")], x + 16, footer_y - 18)
 	if GameState.difficulty > 0 or GameState.ng_plus > 0:
 		ctx.fill_style("#ff2a2a" if GameState.difficulty >= 2 else "#ff5b6e")
 		ctx.font("bold 10px monospace")
@@ -1165,12 +1187,23 @@ func _melee_idx_list() -> Array:
 	return out
 
 func _current_melee_index() -> int:
+	## HTML player.melee (index into MELEE) via armed_melee into arsenal m
 	var lst := _melee_idx_list()
 	if lst.is_empty():
 		return 0
-	return int(lst[0])
+	var player = _player()
+	var ai := 0
+	if player and player.get("armed_melee") != null:
+		ai = clampi(int(player.armed_melee), 0, lst.size() - 1)
+	return int(lst[ai])
 
 func _current_melee_def() -> Dictionary:
+	var player = _player()
+	if player and player.has_method("current_melee_key"):
+		var key := str(player.current_melee_key())
+		for m in DataRegistry.melee:
+			if str(m.get("key")) == key:
+				return m
 	var i := _current_melee_index()
 	if i >= 0 and i < DataRegistry.melee.size():
 		return DataRegistry.melee[i]
@@ -1283,22 +1316,69 @@ func drawEmblemToasts() -> void:
 	ctx.text_align("left")
 
 func drawPhaseVeil() -> void:
+	## HTML drawPhaseVeil — interdimensional veil, lane lines, entry/exit shear bars
 	var p := _player()
-	if p == null or float(p.get("phase_t") if p.get("phase_t") != null else 0.0) <= 0.0:
+	if p == null:
+		return
+	var pt := float(p.get("phase_t") if p.get("phase_t") != null else 0.0)
+	if pt <= 0.0:
 		return
 	var pf: Rect2 = Config.playfield()
+	var t := float(tick)
+	var cx := pf.position.x + pf.size.x * 0.5
+	var cy := pf.position.y + pf.size.y * 0.5
 	ctx.save()
+	ctx.begin_path()
+	ctx.rect(pf.position.x, pf.position.y, pf.size.x, pf.size.y)
+	ctx.clip()
+	# deep interdimensional veil
 	ctx.fill_style("rgba(14,4,34,0.66)")
 	ctx.fill_rect(pf.position.x, pf.position.y, pf.size.x, pf.size.y)
-	ctx.fill_style("rgba(40,8,70,0.35)")
+	# violet vignette pulling to the edges
+	if ctx.has_method("createRadialGradient"):
+		var vg = ctx.createRadialGradient(cx, cy, 20.0, cx, cy, maxf(pf.size.x, pf.size.y) * 0.7)
+		vg.add_color_stop(0, "rgba(60,20,90,0)")
+		vg.add_color_stop(1, "rgba(40,8,70,0.5)")
+		ctx.fill_style(vg)
+	else:
+		ctx.fill_style("rgba(40,8,70,0.35)")
 	ctx.fill_rect(pf.position.x, pf.position.y, pf.size.x, pf.size.y)
-	# drifting motes
-	for i in range(12):
-		var a := float(tick) * 0.05 + float(i)
-		ctx.fill_style("rgba(180,120,255,0.35)")
+	ctx.global_composite_operation("lighter")
+	ctx.fill_style("rgba(60,150,255,0.06)")
+	ctx.fill_rect(pf.position.x, pf.position.y, pf.size.x, pf.size.y)
+	# scrolling lane-lines = the "lane change" feel
+	ctx.stroke_style("rgba(150,230,255,0.22)")
+	ctx.line_width(1)
+	var sp := fmod(t * 4.0, 40.0)
+	var y := pf.position.y - 40.0
+	while y < pf.position.y + pf.size.y:
 		ctx.begin_path()
-		ctx.arc(pf.position.x + fposmod(a * 40.0 + float(i) * 50.0, pf.size.x), pf.position.y + fposmod(a * 30.0 + float(i) * 37.0, pf.size.y), 2, 0, TAU)
-		ctx.fill()
+		ctx.move_to(pf.position.x, y + sp)
+		ctx.line_to(pf.position.x + pf.size.x, y + sp)
+		ctx.stroke()
+		y += 40.0
+	# second, slower violet lane set for parallax
+	ctx.stroke_style("rgba(185,140,255,0.16)")
+	var sp2 := fmod(t * 2.4, 80.0)
+	y = pf.position.y - 80.0
+	while y < pf.position.y + pf.size.y:
+		ctx.begin_path()
+		ctx.move_to(pf.position.x, y + sp2)
+		ctx.line_to(pf.position.x + pf.size.x, y + sp2)
+		ctx.stroke()
+		y += 80.0
+	# shear bars sweep in on entry, out on exit — HTML edge thresholds 162 / 26
+	var edge := 0.0
+	if pt > 162.0:
+		edge = (pt - 162.0) / 18.0
+	elif pt < 26.0:
+		edge = 1.0 - pt / 26.0
+	if edge > 0.0:
+		for i in range(8):
+			var by := pf.position.y + fmod(float(i) * 43.0 + t * 13.0, pf.size.y)
+			var off := sin(t * 0.3 + float(i) * 1.3) * edge * 40.0
+			ctx.fill_style("rgba(120,220,255,%s)" % str(0.28 * edge))
+			ctx.fill_rect(pf.position.x + off, by, pf.size.x, 6.0)
 	ctx.restore()
 
 func drawSlowmoFx() -> void:

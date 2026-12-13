@@ -102,16 +102,42 @@ func move_arsenal(type: String, key: String, dir: int) -> void:
 	_sfx("item")
 
 func unequip_arsenal(type: String, key: String) -> void:
-	## HTML unequipArsenal
+	## HTML unequipArsenal — minKeep 0 for s/i, 1 for w/m; clamp selConsum for items
 	var arr = ars_arr(type)
 	var min_k = 0 if type == "s" or type == "i" else 1
 	var i = arr.find(key)
 	if i >= 0 and arr.size() > min_k:
 		arr.remove_at(i)
 		_set_ars(type, arr)
+		# HTML: if(type==='i'&&selConsum>=arr.length)selConsum=0
+		if type == "i":
+			var tree := get_tree()
+			if tree:
+				var pl = tree.get_first_node_in_group("player")
+				if pl and pl.get("consumables") != null and pl.consumables.get("selected") != null:
+					if int(pl.consumables.selected) >= arr.size():
+						pl.consumables.selected = 0
 		_sfx("item")
 	else:
 		_sfx("hit")
+
+func drop_to_slot(type: String, key: String, slot: int) -> void:
+	## HTML dropToSlot — reorder if equipped, else equip/replace at slot
+	var arr = ars_arr(type)
+	var cap: int = int(MenuHelpers.ARS_CAP.get(type, 5))
+	var was := arr.find(key)
+	if was >= 0:
+		arr.remove_at(was)
+		slot = clampi(slot, 0, arr.size())
+		arr.insert(slot, key)
+	elif arr.size() < cap:
+		slot = clampi(slot, 0, arr.size())
+		arr.insert(slot, key)
+	else:
+		var s := clampi(slot, 0, maxi(0, arr.size() - 1))
+		arr[s] = key
+	_set_ars(type, arr)
+	_sfx("power")
 
 func _set_ars(type: String, arr: Array) -> void:
 	var ar: Dictionary = ProgressStore.progress.get("arsenal", {})
@@ -119,22 +145,35 @@ func _set_ars(type: String, arr: Array) -> void:
 		ar = {}
 	ar[type] = arr
 	ProgressStore.progress["arsenal"] = ar
+	if ProgressStore.has_method("note_arsenal_edit"):
+		ProgressStore.note_arsenal_edit()
 	save_arsenal()
 
 func _apply_arsenal_to_run() -> void:
-	## HTML applyArsenalToRun (subset)
+	## HTML applyArsenalToRun
 	var w = ars_arr("w")
 	var s = ars_arr("s")
+	var mkeys = ars_arr("m")
 	GameState.weapons.clear()
 	for x in w:
 		GameState.weapons.append(str(x))
+	# HTML: arsenalW empty → ['laser']; run.weapon falls back to arsenalW[0]||'spread'
 	if GameState.weapons.is_empty():
 		GameState.weapons.append("laser")
 	if GameState.weapons.find(GameState.current_weapon) < 0:
-		GameState.current_weapon = GameState.weapons[0]
+		GameState.current_weapon = str(GameState.weapons[0])
 	GameState.specials.clear()
 	for x in s:
 		GameState.specials.append(str(x))
+	# HTML: if(run.armed>=run.specials.length) run.armed=0; melee snap if not in loadout
+	var pl = _player()
+	if pl:
+		if pl.get("armed_special") != null:
+			if GameState.specials.is_empty() or int(pl.armed_special) >= GameState.specials.size():
+				pl.armed_special = 0
+		if pl.get("armed_melee") != null:
+			if mkeys.is_empty() or int(pl.armed_melee) >= mkeys.size():
+				pl.armed_melee = 0
 
 func armed_spec() -> Dictionary:
 	## HTML armedSpec
@@ -196,11 +235,19 @@ func new_run() -> void:
 
 func init_player() -> void:
 	## HTML initPlayer — reset player node fields
+	## Keeps shieldT / rapidT from prior player (HTML: shieldT:pv.shieldT||0, rapidT:pv.rapidT||0)
 	var p = _player()
 	if p == null:
 		return
 	var pf: Rect2 = Config.playfield()
 	p.global_position = Vector2(pf.position.x + pf.size.x * 0.5, pf.position.y + pf.size.y - 70.0)
+	# Preserve shield / monke frenzy across stage load & death respawn (HTML)
+	var keep_shield := float(p.get("shield_t")) if p.get("shield_t") != null else 0.0
+	var keep_rapid := float(p.get("rapid_t")) if p.get("rapid_t") != null else 0.0
+	if p.get("dead") != null:
+		p.dead = false
+	if p.get("respawn") != null:
+		p.respawn = 0.0
 	if p.get("invuln") != null:
 		p.invuln = 120.0
 	if p.get("focus") != null:
@@ -209,18 +256,53 @@ func init_player() -> void:
 		p.dash = 0.0
 	if p.get("dash_cd") != null:
 		p.dash_cd = 0.0
+	if p.get("slash_dash") != null:
+		p.slash_dash = false
 	if p.get("knock") != null:
 		p.knock = 0.0
 	if p.get("bomb_fx") != null:
 		p.bomb_fx = 0.0
 	if p.get("phase_t") != null:
 		p.phase_t = 0.0
+	if p.get("vial_hits") != null:
+		p.vial_hits = 0
+	if p.get("vial_t") != null:
+		p.vial_t = 0.0
+	if p.get("flurry") != null:
+		p.flurry = 0.0
+	if p.get("offx") != null:
+		p.offx = 0.0
+	if p.get("offy") != null:
+		p.offy = 0.0
+	# HTML newRun armed:0 — keep loadout selection across stage load (only clamp)
+	if p.get("armed_special") != null and GameState.specials.size():
+		p.armed_special = clampi(int(p.armed_special), 0, GameState.specials.size() - 1)
+	if p.get("armed_melee") != null:
+		var mk: Array = ars_arr("m")
+		if mk.size():
+			p.armed_melee = clampi(int(p.armed_melee), 0, mk.size() - 1)
+		else:
+			p.armed_melee = 0
 	if p.get("shield_t") != null:
-		p.shield_t = 0.0
+		p.shield_t = keep_shield
 	if p.get("rapid_t") != null:
-		p.rapid_t = 0.0
+		p.rapid_t = keep_rapid
 	if p.get("aim") != null:
 		p.aim = -PI / 2.0
+	if p.get("velocity") != null and p.velocity is Vector2:
+		p.velocity = Vector2.ZERO
+	if p.get("trail") != null and p.trail is Array:
+		p.trail.clear()
+	if p.get("sprite") != null and p.sprite is CanvasItem:
+		p.sprite.modulate.a = 1.0
+	# HTML: if melees loadout excludes current, snap to first
+	if p.get("melee") != null and p.melee != null:
+		if p.melee.get("holding") != null:
+			p.melee.holding = false
+		if p.melee.get("charge") != null:
+			p.melee.charge = 0.0
+		if p.melee.get("cooldown") != null:
+			p.melee.cooldown = 0.0
 	if p.has_node("Sprite/BobinaSprite"):
 		p.get_node("Sprite/BobinaSprite").set_outfit(GameState.selected_outfit)
 
@@ -312,10 +394,7 @@ func tweet_result(won: bool) -> void:
 	if handle != "":
 		sp += "&h=" + handle.uri_encode()
 	var u = "https://twitter.com/intent/tweet?text=%s&url=%s" % [text.uri_encode(), sp.uri_encode()]
-	if OS.has_feature("web"):
-		JavaScriptBridge.eval("window.open('%s','_blank','noopener')" % u.replace("'", "\\'"))
-	else:
-		OS.shell_open(u)
+	MenuHelpers.open_url(u)
 
 func show_name_entry_or_submit() -> void:
 	## HTML showNameEntry — linked users auto-submit

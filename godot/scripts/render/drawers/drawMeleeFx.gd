@@ -156,10 +156,8 @@ func _draw_slash(f: Dictionary, pr: float) -> void:
 	var col = str(f.get("col", "#ff2b4d"))
 	var charge = float(f.get("charge", 0))
 	var key = str(f.get("key", "katana"))
-	# Narrow arcs (lash) need a thicker stroke or they vanish on dark stage
+	# HTML lineWidth is 6+charge*9 for every melee, including the lash.
 	var thick: float = 6.0 + charge * 9.0
-	if key == "lash":
-		thick = 9.0 + charge * 10.0
 
 	ctx.save()
 	ctx.global_composite_operation("lighter")
@@ -167,32 +165,31 @@ func _draw_slash(f: Dictionary, pr: float) -> void:
 	ctx.line_cap("round")
 	ctx.line_join("round")
 	# Outer glow crescent
-	ctx.global_alpha(al * 0.85)
+	# HTML: one colored crescent, one white edge, then the weapon source-over on top.
+	ctx.global_alpha(al * 0.8)
 	ctx.stroke_style(col)
 	ctx.line_width(thick)
 	ctx.shadow_color(col)
-	ctx.shadow_blur(18)
+	ctx.shadow_blur(16)
 	ctx.begin_path()
 	ctx.arc(0, 0, rad, a0, a1)
 	ctx.stroke()
-	# Mid fill crescent (second stroke slightly shorter radius)
-	ctx.global_alpha(al * 0.55)
-	ctx.line_width(thick * 0.55)
-	ctx.begin_path()
-	ctx.arc(0, 0, rad * 0.88, a0, a1)
-	ctx.stroke()
 	ctx.global_alpha(al)
 	ctx.stroke_style("#fff")
-	ctx.line_width(2.4)
+	ctx.line_width(2.2)
 	ctx.shadow_blur(0)
 	ctx.begin_path()
 	ctx.arc(0, 0, rad * 0.98, a0, a1)
 	ctx.stroke()
 	var swing = a0 + minf(1.0, pr * 1.2) * (a1 - a0)
 	ctx.rotate(swing)
-	ctx.global_alpha(maxf(0.35, 1.0 - pr * 0.55))
+	ctx.global_alpha(maxf(0.22, 1.0 - pr * 0.62))
 	ctx.shadow_blur(10)
+	if ctx.has_method("set_draw_cover"):
+		ctx.set_draw_cover(true)
 	drawMeleeWeapon(key, float(f.get("reach", 120)) * 0.92, col, charge)
+	if ctx.has_method("set_draw_cover"):
+		ctx.set_draw_cover(false)
 	ctx.restore()
 	ctx.global_alpha(1.0)
 
@@ -205,9 +202,19 @@ func _draw_charge_ring(player: Node, c: float) -> void:
 		if str(m.get("key")) == mk:
 			mcol = str(m.get("col", mcol))
 			break
-	var pos: Vector2 = player.global_position
-	# bodyCtr offset ~ -16 body center
-	var mc = pos + Vector2(0, -16)
+	# HTML charge ring centres on bodyCtr (face-aware)
+	var face := -PI / 2.0
+	if player.get("aim") != null:
+		face = float(player.aim)
+	var mc: Vector2
+	if CombatHelpers and CombatHelpers.has_method("body_ctr"):
+		mc = CombatHelpers.body_ctr({
+			"x": player.global_position.x,
+			"y": player.global_position.y,
+			"face": face,
+		})
+	else:
+		mc = player.global_position + Vector2(0, -16)
 	ctx.save()
 	ctx.global_composite_operation("lighter")
 	ctx.translate(mc.x, mc.y)

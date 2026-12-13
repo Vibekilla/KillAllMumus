@@ -3,8 +3,10 @@ extends Node
 ## Re-bake on stage change / tick bucket / boss-intensity bucket.
 ## WorldDraw blits the texture every frame — entities stay 60 Hz; bg amortizes to ~15–20 Hz.
 
-const TICK_BUCKET := 3
-const MAX_ENTRIES := 24
+## ~4 Hz re-bake — StageBgFx is slow-scrolling. Blit the SubViewport texture
+## directly (no get_image CPU readback — that was a play-frame killer).
+const TICK_BUCKET := 15
+const MAX_ENTRIES := 16
 
 var _vp: SubViewport
 var _host: Node2D
@@ -16,6 +18,10 @@ var _queue: Array = []  # {key, tick, stage, bi}
 var _busy: bool = false
 var _last_blit_key: String = ""
 var _last_blit_tex: Texture2D = null
+var _has_frame: bool = false
+var bake_count: int = 0
+var _seeded_stage: int = -1
+var _seen_roll: int = -1
 
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
@@ -40,15 +46,13 @@ func _ensure_viewport() -> void:
 	_ctx.bind(_host)
 	_drawer = load("res://scripts/render/drawers/drawStageBg.gd").new()
 	_drawer.setup(_ctx)
-	# Stable seeds for cache lifetime (HTML re-rolls only on stage construct)
-	if "bg_seed" in _drawer:
-		_drawer.bg_seed = 1.7
-	if "bg_hue_seed" in _drawer:
-		_drawer.bg_hue_seed = 12.0
-	if "bg_petals" in _drawer:
-		_drawer.bg_petals = 5
+	# Seeds come from StageFlow.roll_stage_bg (one roll per loadStage). Do not roll here.
+	if _drawer.has_method("sync_seeds"):
+		_drawer.sync_seeds()
 	if _host.has_method("configure"):
 		_host.configure(_ctx, _drawer)
+	_seeded_stage = int(GameState.stage_index) if GameState else 0
+	_seen_roll = int(StageFlow.bg_roll) if StageFlow else 0
 
 func _bi_bucket() -> int:
 	## Match drawStageBgFx boss intensity — quantize so we re-bake on fight intensity shifts.
@@ -82,31 +86,30 @@ func _bi_bucket() -> int:
 
 func cache_key(stage: int, tick: int, bi_b: int) -> String:
 	var tb := int(floor(float(tick) / float(TICK_BUCKET)))
-	return "s%d|t%d|bi%d" % [stage, tb, bi_b]
+	var roll := int(StageFlow.bg_roll) if StageFlow else 0
+	return "s%d|r%d|t%d|bi%d" % [stage, roll, tb, bi_b]
 
 func get_texture(tick: int) -> Texture2D:
 	_ensure_viewport()
 	var stage := int(GameState.stage_index) if GameState else 0
+	var roll := int(StageFlow.bg_roll) if StageFlow else 0
+	if stage != _seeded_stage or roll != _seen_roll:
+		_seeded_stage = stage
+		_seen_roll = roll
+		if _drawer and _drawer.has_method("sync_seeds"):
+			_drawer.sync_seeds()
+		_ready_tex.clear()
+		_order.clear()
+		_last_blit_key = ""
+		_has_frame = false
+		_last_blit_tex = null
 	var bi_b := _bi_bucket()
 	var key := cache_key(stage, tick, bi_b)
-	if _ready_tex.has(key):
-		_touch(key)
-		_last_blit_key = key
-		_last_blit_tex = _ready_tex[key]
-		return _ready_tex[key]
-	# Stale same-stage texture while new bucket bakes (keeps bg continuous)
-	var prefix := "s%d|" % stage
-	var fallback: Texture2D = null
-	if _last_blit_tex != null and _last_blit_key.begins_with(prefix):
-		fallback = _last_blit_tex
-	else:
-		for k in _ready_tex.keys():
-			if str(k).begins_with(prefix):
-				fallback = _ready_tex[k]
-				_touch(str(k))
-				break
-	_enqueue(key, tick, stage, bi_b)
-	return fallback
+	if key != _last_blit_key:
+		_enqueue(key, tick, stage, bi_b)
+	if _has_frame:
+		return _vp.get_texture()
+	return _last_blit_tex
 
 func _enqueue(key: String, tick: int, stage: int, bi_b: int) -> void:
 	for q in _queue:
@@ -131,6 +134,15 @@ func _process(_d: float) -> void:
 	_busy = true
 	_run_one()
 
+func prewarm_stage(tick: int = 0) -> void:
+	## Force at least one full StageBg bake for current stage (call on loadStage)
+	_ensure_viewport()
+	var stage := int(GameState.stage_index) if GameState else 0
+	var bi_b := _bi_bucket()
+	var key := cache_key(stage, tick, bi_b)
+	if key != _last_blit_key:
+		_enqueue(key, tick, stage, bi_b)
+
 func _run_one() -> void:
 	if _queue.is_empty():
 		_busy = false
@@ -141,7 +153,7 @@ func _run_one() -> void:
 
 func _bake(job: Dictionary) -> void:
 	var key: String = str(job.get("key", ""))
-	if key == "" or _ready_tex.has(key):
+	if key == "" or (key == _last_blit_key and _has_frame):
 		return
 	var tick: int = int(job.get("tick", 0))
 	var pf: Rect2 = Config.playfield() if Config else Rect2(48, 14, 512, 516)
@@ -154,18 +166,11 @@ func _bake(job: Dictionary) -> void:
 		_host.set_bake(tick, pf)
 	_vp.render_target_update_mode = SubViewport.UPDATE_ONCE
 	await RenderingServer.frame_post_draw
-	var vtex: ViewportTexture = _vp.get_texture()
-	if vtex == null:
-		_vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
-		return
-	var img: Image = vtex.get_image()
-	if img == null or img.is_empty():
-		_vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
-		return
-	var itex := ImageTexture.create_from_image(img)
-	_ready_tex[key] = itex
-	_touch(key)
-	_evict_if_needed()
-	_last_blit_key = key
-	_last_blit_tex = itex
+	# Keep the GPU texture — do NOT get_image() (CPU readback of 512×516 every bucket).
 	_vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
+	if _vp.get_texture() == null:
+		return
+	_has_frame = true
+	_last_blit_key = key
+	_last_blit_tex = _vp.get_texture()
+	bake_count += 1

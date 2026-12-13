@@ -36,6 +36,8 @@ var hit_ids: Dictionary = {}  # pierce tracking
 
 const FRAME := 60.0
 
+signal deactivated
+
 var ctx: RefCounted
 var ported: RefCounted
 
@@ -69,8 +71,9 @@ func activate(pos: Vector2, vel: Vector2, dmg: float, col: Color, t: Team) -> vo
 	grazed = false
 	active = true
 	_reset_flags()
+	_sync_collision_radius()
 	show()
-	set_physics_process(true)
+	set_physics_process(false)  # motion is SimClock-driven via BulletPool → sim_step
 	# Never toggle monitoring inside area signals — deferred avoids Godot spam
 	set_deferred("monitoring", true)
 	set_deferred("monitorable", true)
@@ -144,11 +147,30 @@ func set_props(props: Dictionary) -> void:
 		radius = 5.0
 	elif shell:
 		radius = 12.0
-	
+	_sync_collision_radius()
+
+func _sync_collision_radius() -> void:
+	## Keep Area2D circle in sync with HTML r (shells r:12, soft r:6, pshots ~3–5).
+	## Duplicate shape so pooled bullets don't share one CircleShape2D.
+	var cs := get_node_or_null("CollisionShape2D") as CollisionShape2D
+	if cs == null:
+		return
+	var sh := cs.shape as CircleShape2D
+	if sh == null:
+		return
+	if not bool(get_meta("_shape_owned", false)):
+		sh = sh.duplicate() as CircleShape2D
+		cs.shape = sh
+		set_meta("_shape_owned", true)
+	else:
+		sh = cs.shape as CircleShape2D
+	sh.radius = maxf(1.0, radius)
+
 func deactivate() -> void:
 	if nade and not _boomed and pshot:
 		_boomed = true
 		_nade_boom()
+	var was := active
 	active = false
 	hide()
 	set_physics_process(false)
@@ -156,12 +178,28 @@ func deactivate() -> void:
 	set_deferred("monitorable", false)
 	velocity = Vector2.ZERO
 	_reset_flags()
+	if was:
+		deactivated.emit()
 
 func _nade_boom() -> void:
 	ItemSystem.nade_boom(global_position.x, global_position.y)
 
+func sim_step(delta: float) -> void:
+	## One HTML frame — called from BulletPool on SimClock.sim_tick
+	_step(delta)
+
 func _physics_process(delta: float) -> void:
+	# Legacy path: prefer sim_step via pool; keep if something re-enables physics
+	_step(delta)
+
+func _step(delta: float) -> void:
 	if not active:
+		return
+	# Dual stills (screenshot freezes velocity + dual_freeze meta)
+	if has_meta("dual_freeze") and bool(get_meta("dual_freeze")):
+		return
+	# HTML: if(p.dead) return — freeze all projectiles during death window
+	if GameState.player_down:
 		return
 	# HTML: enemy bullets only move when _mobW during Sixth Sense; hit/graze still run
 	var skip_move := false
@@ -286,32 +324,14 @@ func _ready() -> void:
 func _on_area(a: Area2D) -> void:
 	if not active:
 		return
+	# Player→enemy body hits are resolved in BulletPool._resolve_hits_distance
+	# (SimClock moves outside physics; Area2D signals miss most overlaps).
 	if team == Team.PLAYER and a.is_in_group("enemies"):
-		var id := a.get_instance_id()
-		if pierce and hit_ids.has(id):
-			return
-		if a.has_method("take_damage"):
-			# Bosses: HTML pshot uses bossDmgMul + bossWepMul (voidbolt keeps 0.3*_bm only)
-			if a.is_in_group("bosses") and CombatHelpers and CombatHelpers.has_method("scale_boss_shot_damage"):
-				var scaled := CombatHelpers.scale_boss_shot_damage(damage, voidbolt, str(GameState.current_weapon) if GameState else "")
-				a.take_damage(scaled, {"pre_scaled": true, "voidbolt": voidbolt})
-			else:
-				a.take_damage(damage)
-		if pierce:
-			hit_ids[id] = true
-		else:
-			deactivate()
-	elif team == Team.PLAYER and a.is_in_group("enemy_bullet"):
-		# shoot down enemy projectiles
-		if a.has_method("take_bullet_damage"):
-			a.take_bullet_damage(damage)
-		elif a.has_method("deactivate"):
-			if float(a.get("hp")) > 0.0:
-				a.hp -= damage
-				if a.hp <= 0.0:
-					a.deactivate()
-			else:
-				a.deactivate()
+		return
+	if team == Team.PLAYER and a.is_in_group("enemy_bullet"):
+		# HTML: pshots destroy enemy fire — shells drop point + 80pts; soft bullets 5pts
+		# pierce/grenade pass through without dying
+		_destroy_enemy_projectile(a)
 		if not pierce and not nade:
 			deactivate()
 	elif team == Team.ENEMY and a.is_in_group("player_hurtbox"):
@@ -329,3 +349,43 @@ func take_bullet_damage(amount: float) -> void:
 			deactivate()
 	else:
 		deactivate()
+
+func _destroy_enemy_projectile(a: Area2D) -> void:
+	## HTML pshot-vs-bullet: shell kill → point drop + 80pts; soft → 5pts
+	if a == null or not is_instance_valid(a):
+		return
+	var bx: float = a.global_position.x
+	var by: float = a.global_position.y
+	var shell_hp: float = 0.0
+	if "hp" in a:
+		shell_hp = float(a.hp)
+	if shell_hp > 0.0:
+		# Durable shell: chip
+		if a.has_method("take_bullet_damage"):
+			a.take_bullet_damage(damage)
+		elif "hp" in a:
+			a.hp = shell_hp - damage
+			if float(a.hp) <= 0.0 and a.has_method("deactivate"):
+				a.deactivate()
+		if CombatHelpers and CombatHelpers.has_method("sparks"):
+			CombatHelpers.sparks(global_position.x, global_position.y, "#ffd27a")
+		var killed := false
+		if "active" in a and not bool(a.active):
+			killed = true
+		elif "hp" in a and float(a.hp) <= 0.0:
+			killed = true
+		if killed:
+			if ItemSystem:
+				ItemSystem.drop_item(bx, by, "point")
+			if CombatHelpers:
+				CombatHelpers.burst(bx, by, "#ffd27a")
+			if GameState and CombatHelpers:
+				GameState.add_score(int(floor(80.0 * CombatHelpers.score_mult())))
+	else:
+		# Soft bullet — pop for 5pts
+		if CombatHelpers and CombatHelpers.has_method("sparks"):
+			CombatHelpers.sparks(bx, by, "#ffd27a")
+		if GameState and CombatHelpers:
+			GameState.add_score(int(floor(5.0 * CombatHelpers.score_mult())))
+		if a.has_method("deactivate"):
+			a.deactivate()

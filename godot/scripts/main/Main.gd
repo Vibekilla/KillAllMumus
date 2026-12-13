@@ -31,43 +31,85 @@ func _ready() -> void:
 	display_menu.add_to_group("display_menu")
 	_on_state(&"TITLE")
 
+func _canvas_pos(screen: Vector2) -> Vector2:
+	## Stretch-safe canvas coords (web CSS scale ≠ viewport). HTML canvasPos.
+	var vp := get_viewport()
+	if vp == null:
+		return screen
+	return vp.get_canvas_transform().affine_inverse() * screen
+
 func _input(event: InputEvent) -> void:
 	## HTML pdown/pmove/pup + joyStart/joyMove/joyEnd for touch
 	if event is InputEventScreenTouch:
 		var st := event as InputEventScreenTouch
-		var pos := st.position
+		var pos := _canvas_pos(st.position)
 		if st.pressed:
 			JoyPad.pdown(pos)
-			if GameState.state == GameState.State.PLAY and JoyPad.touch_ui_on:
-				# right-rail / pause chip first (HTML .btn / #pausebtn)
-				var k := _touch_button_at(pos)
-				if k != "":
-					_touch_down(k, st.index)
+			if GameState.state == GameState.State.PLAY:
+				# HTML pdown: tap clear shop (r=38) / portal (r=44) after boss
+				if _try_clear_gate_pointer(pos):
 					return
-				# left half → virtual stick
-				if pos.x < Config.W * 0.46:
-					JoyPad.joy_start(pos, st.index)
+				if JoyPad.touch_ui_on:
+					# right-rail / pause chip first (HTML .btn / #pausebtn)
+					var k := _touch_button_at(pos)
+					if k != "":
+						_touch_down(k, st.index)
+						return
+					# left half → virtual stick
+					if pos.x < Config.W * 0.46:
+						JoyPad.joy_start(pos, st.index)
 		else:
 			_touch_up_finger(st.index)
 			JoyPad.pup()
 			JoyPad.joy_end(st.index)
 	elif event is InputEventScreenDrag:
 		var sd := event as InputEventScreenDrag
-		JoyPad.pmove(sd.position)
-		JoyPad.joy_move(sd.position, sd.index)
+		var dpos := _canvas_pos(sd.position)
+		JoyPad.pmove(dpos)
+		JoyPad.joy_move(dpos, sd.index)
 	elif event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
+		# Node2D canvas coords — viewport mouse is wrong under web CSS stretch
+		var mpos := get_global_mouse_position()
 		if event.pressed:
-			JoyPad.pdown(event.position)
-			# desktop testing of touch chrome when ui=touch
-			if GameState.state == GameState.State.PLAY and JoyPad and JoyPad.touch_ui_on:
-				var k2 := _touch_button_at(event.position)
-				if k2 != "":
-					_touch_down(k2, -1)
+			JoyPad.pdown(mpos)
+			if GameState.state == GameState.State.PLAY:
+				# HTML pdown works for mouse + touch (tap portal/shop on cleared field)
+				if _try_clear_gate_pointer(mpos):
+					return
+				# desktop testing of touch chrome when ui=touch
+				if JoyPad and JoyPad.touch_ui_on:
+					var k2 := _touch_button_at(mpos)
+					if k2 != "":
+						_touch_down(k2, -1)
 		else:
 			_touch_up_finger(-1)
 			JoyPad.pup()
 	elif event is InputEventMouseMotion:
-		JoyPad.pmove(event.position)
+		JoyPad.pmove(get_global_mouse_position())
+
+func _try_clear_gate_pointer(pos: Vector2) -> bool:
+	## HTML pdown: if play && run.cleared && tap near clearShop (38) / clearPortal (44)
+	if StageFlow == null or not StageFlow.has_method("is_field_cleared"):
+		return false
+	if not StageFlow.is_field_cleared():
+		return false
+	var shop = StageFlow.clear_shop
+	if shop is Dictionary:
+		var sx := float(shop.get("x", 0))
+		var sy := float(shop.get("y", 0))
+		if Vector2(sx, sy).distance_to(pos) < 38.0:
+			if StageFlow.has_method("enter_shop"):
+				StageFlow.enter_shop()
+			return true
+	var portal = StageFlow.clear_portal
+	if portal is Dictionary:
+		var px := float(portal.get("x", 0))
+		var py := float(portal.get("y", 0))
+		if Vector2(px, py).distance_to(pos) < 44.0:
+			if StageFlow.has_method("enter_portal"):
+				StageFlow.enter_portal()
+			return true
+	return false
 
 func _touch_button_at(pos: Vector2) -> String:
 	var hud := get_node_or_null("UI/HudCanvas")
@@ -134,24 +176,28 @@ func _process(_delta: float) -> void:
 	else:
 		debug_label.visible = false
 
-func _unhandled_input(event: InputEvent) -> void:
-	if event.is_action_pressed("pause"):
-		if GameState.state == GameState.State.PLAY:
-			GameState.set_state(GameState.State.PAUSED)
-			get_tree().paused = true
-		elif GameState.state == GameState.State.PAUSED:
-			GameState.set_state(GameState.State.PLAY)
-			get_tree().paused = false
-
 func _on_state(s: StringName) -> void:
 	intro_label.visible = false  # canvas FlowUI draws intro 1:1
 	if s == &"INTRO":
 		stages.begin_current_stage()
+		_prewarm_play_visuals()
 	elif s == &"PLAY":
 		# Intro advanced → start waves
 		if stages.has_method("start_waves_if_ready"):
 			stages.start_waves_if_ready()
+		_prewarm_play_visuals()
 	_last_state = s
+
+func _prewarm_play_visuals() -> void:
+	## HTML draws full Bobina (all faces) + StageBg every frame. We pre-bake face bins
+	## + stage bg so play can blit 1:1 art without freezing orientation or dropping bg.
+	var wd = get_node_or_null("WorldCanvas")
+	if wd == null:
+		return
+	# Play Bobina is live drawBobina (HTML). Do not prewarm face-bin get_image() — that hitch
+	# froze animation and burned a GPU readback per bin on run start.
+	if "stage_bg_cache" in wd and wd.stage_bg_cache != null and wd.stage_bg_cache.has_method("prewarm_stage"):
+		wd.stage_bg_cache.prewarm_stage(SimClock.sim_frame if SimClock else 0)
 
 func _on_run_started() -> void:
 	if SimClock:
@@ -161,6 +207,7 @@ func _on_run_started() -> void:
 		player.get_node("Sprite/BobinaSprite").set_outfit(GameState.selected_outfit)
 	bullet_pool.clear_all()
 	spawner.clear()
+	_prewarm_play_visuals()
 	# start_run already sets INTRO → _on_state begins stage
 
 func _on_intro(stage: Dictionary) -> void:

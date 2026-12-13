@@ -178,8 +178,73 @@ function servePublic() {
             "setSpecial:function(k){if(!run)return;if(!run.specials)run.specials=[];if(!run.specials.includes(k))run.specials.push(k);run.armed=run.specials.indexOf(k);run.special=100;try{useSpecial();}catch(e){}},",
             "fireBurst:function(n){if(!run||!player)return;var i=n||8;while(i--){try{fire();}catch(e){break;}}},",
             "clearField:function(){enemies=[];bullets=[];pshots=[];items=[];fx=[];meleeFx=[];particles=[];boss=null;dialog=null;},",
-            "setAura:function(cfg){if(!player||!run)return;cfg=cfg||{};",
+            // Same-state core play still: fixed power/score/pos + pinned lil mumus (no mid-fight drift)
+            "forcePlayStill:function(cfg){",
+            "cfg=cfg||{};",
+            "if(typeof newRun==='function'){try{newRun();}catch(e){}}",
+            "state='play';paused=false;",
+            "if(!run)return;",
+            "run.stageIdx=0;run.lives=6;run.bombs=3;",
+            "run.power=cfg.power!=null?cfg.power:1;",
+            "run.weapon=cfg.weapon||'spread';",
+            "if(!run.weapons)run.weapons=['spread'];",
+            "if(run.weapons.indexOf(run.weapon)<0)run.weapons.push(run.weapon);",
+            "totalKills=cfg.kills!=null?cfg.kills:0;sessionScore=cfg.score!=null?cfg.score:0;graze=0;",
+            "enemies=[];bullets=[];pshots=[];items=[];fx=[];meleeFx=[];particles=[];boss=null;dialog=null;",
             "emblemToasts=[];flashMsg=null;newEmblems=[];",
+            "if(player){",
+            "player.x=PF.x+PF.w/2;player.y=PF.y+PF.h-120;",
+            "player.face=-Math.PI/2;player.aim=-Math.PI/2;player.vx=0;player.vy=0;",
+            "player.iframe=9999;player.focus=false;player.dead=false;",
+            "player.shieldT=0;player.rapidT=0;player.phaseT=0;player.dash=0;player.bombFx=0;player.trail=[];",
+            "}",
+            "var n=cfg.mumus!=null?cfg.mumus:6;",
+            "for(var i=0;i<n;i++){",
+            "var mx=PF.x+90+(i%3)*120, my=PF.y+90+Math.floor(i/3)*100;",
+            "enemies.push({kind:'lil',x:mx,y:my,vx:0,vy:0,r:15,hp:9999,t:0,flash:0,icy:false,stun:0,charm:0});",
+            "}",
+            "},",
+            // F6: power bleed + graze ring (match godot_mechanics_bleed_graze)
+            "forceMechanicsStill:function(){",
+            "state='play';paused=false;if(!run||!player)return;",
+            "run.stageIdx=0;run.cleared=false;run.power=6;run.special=50;graze=0;totalKills=0;sessionScore=0;",
+            "enemies=[];items=[];fx=[];meleeFx=[];particles=[];boss=null;dialog=null;emblemToasts=[];flashMsg=null;",
+            "player.x=PF.x+PF.w/2;player.y=PF.y+PF.h-120;player.face=-Math.PI/2;player.aim=-Math.PI/2;",
+            "player.iframe=9999;player.focus=false;player.dead=false;player.shieldT=0;player.rapidT=0;player.phaseT=0;",
+            // 90 frames of power bleed (HTML: run.power-=0.00085 when not cleared)
+            "for(var bi=0;bi<90;bi++){if(!run.cleared)run.power=Math.max(1,run.power-0.00085);}",
+            "bullets=[];pshots=[];",
+            "for(var gi=0;gi<12;gi++){",
+            "var ang=gi/12*Math.PI*2, bx=player.x+Math.cos(ang)*14, by=player.y+Math.sin(ang)*14;",
+            "bullets.push({x:bx,y:by,vx:0,vy:0,r:4,dmg:1,col:'#ff6ec7',t:0,life:999,grazed:false,from:'enemy'});",
+            "}",
+            // Simulate graze contacts (HTML graze when near bullet without hit)
+            "for(var g2=0;g2<12;g2++){var b=bullets[g2];if(!b||b.grazed)continue;",
+            "var dx=b.x-player.x,dy=b.y-player.y,d=Math.sqrt(dx*dx+dy*dy);",
+            "if(d>6&&d<22){b.grazed=true;graze++;if(run.special<100)run.special=Math.min(100,(run.special||0)+0.35);}",
+            "}",
+            "sessionScore=0;emblemToasts=[];flashMsg=null;newEmblems=[];",
+            "},",
+            // F6: collect-line vacuum (match godot_pickups_vacuum)
+            "forcePickupsVacuum:function(){",
+            "state='play';paused=false;if(!run||!player)return;",
+            "run.stageIdx=0;run.cleared=false;run.power=2;totalKills=0;sessionScore=0;",
+            "enemies=[];bullets=[];pshots=[];boss=null;dialog=null;emblemToasts=[];",
+            "items=[];",
+            "for(var i=0;i<6;i++){",
+            "var tx=PF.x+80+i*30, ty=PF.y+200;",
+            "items.push({x:tx,y:ty,vx:0,vy:0,type:(i%2===0?'power':'point'),t:0,homing:false});",
+            "}",
+            // park just under collect line so autoAll vacuum runs
+            "player.x=PF.x+PF.w/2;player.y=COLLECT_LINE-8;player.focus=false;player.dead=false;player.iframe=9999;",
+            "player.face=-Math.PI/2;player.aim=-Math.PI/2;",
+            // run updateItems magnet/vacuum several times
+            "for(var ui=0;ui<50;ui++){try{if(typeof updateItems==='function')updateItems();}catch(e){break;}}",
+            "},",
+            "setAura:function(cfg){if(!player||!run)return;cfg=cfg||{};",
+            "emblemToasts=[];flashMsg=null;newEmblems=[];sessionScore=0;totalKills=0;graze=0;",
+            // Same-state starter HUD (match Godot dual guest kit)
+            "run.weapon='laser';run.weapons=['laser'];run.specials=['mech'];run.armed=0;",
             "if(cfg.power!=null)run.power=cfg.power;",
             "player.focus=!!cfg.focus;",
             "player.iframe=cfg.iframe!=null?cfg.iframe:120;",
@@ -207,16 +272,80 @@ function servePublic() {
             "}},",
             "spawnBossPortrait:function(stageIdx){",
             "if(!run)return null;run.stageIdx=stageIdx|0;",
+            // F3 same-state: power 6, score 0, full HP, pinned (match Godot dual)
+            "run.power=6;totalKills=0;sessionScore=0;graze=0;",
             "enemies=[];bullets=[];pshots=[];dialog=null;fx=[];particles=[];emblemToasts=[];flashMsg=null;newEmblems=[];",
             "try{spawnBoss();}catch(e){return null;}",
             // Visible body, pinned center pose (no roam/attack/dialog chrome)
             "if(boss){var bx=PF.x+PF.w/2,by=PF.y+140;",
             "boss.intro=0;boss.introDlg=false;boss.x=bx;boss.y=by;boss.tx=bx;boss.ty=by;boss.mtx=bx;boss.mty=by;",
             "boss.dead=false;boss.specialT=0;boss.stun=9999;boss.flash=0;boss.dash=false;",
+            "if(boss.maxhp)boss.hp=boss.maxhp;",
             "boss.face=Math.PI/2;boss.px=bx;boss.py=by;}",
-            "if(player){player.face=-Math.PI/2;player.aim=-Math.PI/2;}",
+            "if(player){player.face=-Math.PI/2;player.aim=-Math.PI/2;",
+            "player.x=PF.x+PF.w/2;player.y=PF.y+PF.h-100;player.iframe=9999;}",
             "dialog=null;bullets=[];pshots=[];enemies=[];",
+            "emblemToasts=[];flashMsg=null;newEmblems=[];sessionScore=0;totalKills=0;graze=0;",
             "return boss&&boss.data?boss.data.portrait:null;",
+            "},",
+            // S9: ape special mid-window WITH danmaku (pair godot_boss_special)
+            "forceBossSpecial:function(){",
+            "if(!run||typeof spawnBoss!=='function')return;",
+            "run.stageIdx=0;run.power=6;run.weapon='laser';run.weapons=['laser'];",
+            "run.specials=['mech'];run.armed=0;",
+            "totalKills=0;sessionScore=0;graze=0;enemies=[];bullets=[];pshots=[];fx=[];",
+            "particles=[];emblemToasts=[];flashMsg=null;newEmblems=[];dialog=null;",
+            "try{spawnBoss();}catch(e){return;}",
+            "if(!boss)return;",
+            "dialog=null;", // spawnBoss always opens intro monologue — kill for combat still
+            "var bx=PF.x+PF.w/2,by=PF.y+140;",
+            "boss.intro=0;boss.introDlg=false;boss.dead=false;boss.dash=false;",
+            "boss.x=bx;boss.y=by;boss.tx=bx;boss.ty=by;boss.mtx=bx;boss.mty=by;",
+            "boss.face=Math.PI/2;boss.px=bx;boss.py=by;boss.phase=0;",
+            "if(boss.maxhp){boss.hp=boss.maxhp*0.4;}",
+            "boss.specialUsed=true;boss.specialT=160;boss.stun=0;boss.flash=10;boss.t=0;boss.spin=0;",
+            "flashMsg={t:120,txt:'★ SPECIAL: '+(boss.data&&boss.data.special?boss.data.special:'SPECIAL')};",
+            "for(var i=0;i<40;i++)particles.push({x:bx,y:by,vx:(Math.random()-.5)*11,vy:(Math.random()-.5)*11,life:34,c:(boss.data&&boss.data.color)||'#ffd27a'});",
+            "if(player){player.x=bx;player.y=PF.y+PF.h-100;player.face=-Math.PI/2;player.aim=-Math.PI/2;player.iframe=9999;player.dead=false;}",
+            // Fire Diamond Hands Barrage; advance bullets each frame so spiral spreads (match Godot)
+            "for(var k=0;k<48;k++){boss.t++;boss.x=bx;boss.y=by;boss.mtx=bx;boss.mty=by;boss.stun=0;",
+            "try{if(typeof bossSpecial==='function')bossSpecial(boss,bx,by);}catch(e){}",
+            "for(var bi=0;bi<bullets.length;bi++){var bb=bullets[bi];if(bb){bb.x+=bb.vx||0;bb.y+=bb.vy||0;}}",
+            "}",
+            "boss.x=bx;boss.y=by;boss.mtx=bx;boss.mty=by;boss.stun=9999;boss.face=Math.PI/2;boss.specialT=160;",
+            "dialog=null;pshots=[];enemies=[];emblemToasts=[];sessionScore=0;totalKills=0;graze=0;",
+            "for(var bi2=0;bi2<bullets.length;bi2++){var b2=bullets[bi2];if(b2){b2.vx=0;b2.vy=0;}}",
+            "},",
+            // S9: ape phase-0 live pattern danmaku (pair godot_boss_ape_live)
+            "forceBossPattern:function(){",
+            "if(!run||typeof spawnBoss!=='function')return;",
+            "run.stageIdx=0;run.power=6;run.weapon='laser';run.weapons=['laser'];",
+            "run.specials=['mech'];run.armed=0;",
+            "totalKills=0;sessionScore=0;graze=0;enemies=[];bullets=[];pshots=[];fx=[];",
+            "particles=[];emblemToasts=[];flashMsg=null;newEmblems=[];dialog=null;",
+            "try{spawnBoss();}catch(e){return;}",
+            "if(!boss)return;",
+            "dialog=null;",
+            "var bx=PF.x+PF.w/2,by=PF.y+140;",
+            "boss.intro=0;boss.introDlg=false;boss.dead=false;boss.dash=false;",
+            "boss.x=bx;boss.y=by;boss.tx=bx;boss.ty=by;boss.mtx=bx;boss.mty=by;",
+            "boss.face=Math.PI/2;boss.px=bx;boss.py=by;boss.phase=0;",
+            "if(boss.maxhp){boss.hp=boss.maxhp*0.55;}",
+            "boss.specialUsed=true;boss.specialT=0;boss.stun=0;boss.flash=0;boss.t=0;boss.spin=0;",
+            "if(player){player.x=bx;player.y=PF.y+PF.h-100;player.face=-Math.PI/2;player.aim=-Math.PI/2;player.iframe=9999;player.dead=false;}",
+            // Replay phase-0 ape patterns + advance bullets each step
+            "var p=player;for(var t=1;t<=100;t++){boss.t=t;boss.x=bx;boss.y=by;boss.mtx=bx;boss.mty=by;boss.stun=0;",
+            "var cx=bx,cy=by,hm=1.25;",
+            "try{",
+            "if(t%Math.floor(40*hm)===0&&typeof fanAt==='function')fanAt(cx,cy,p.x,p.y,7,1.0,2.6,7,'#e6c65a');",
+            "if(t%90===0&&typeof ring==='function')ring(cx,cy,16,1.8,6,'#c9a24b',t*0.05);",
+            "if(t%150===0&&typeof heavyShell==='function')heavyShell(cx,cy,p.x,p.y,3);",
+            "}catch(e){}",
+            "for(var bi=0;bi<bullets.length;bi++){var bb=bullets[bi];if(bb){bb.x+=bb.vx||0;bb.y+=bb.vy||0;}}",
+            "}",
+            "for(var bi2=0;bi2<bullets.length;bi2++){var b2=bullets[bi2];if(b2){b2.vx=0;b2.vy=0;}}",
+            "boss.x=bx;boss.y=by;boss.mtx=bx;boss.mty=by;boss.stun=9999;boss.face=Math.PI/2;",
+            "dialog=null;pshots=[];enemies=[];emblemToasts=[];flashMsg=null;sessionScore=0;totalKills=0;graze=0;",
             "}",
             "};function showNameEntry(){",
           ].join("");
@@ -309,9 +438,19 @@ async function captureHtml() {
           if (window.__kamDual) window.__kamDual.setState("outfits");
         }, key);
         await page.waitForTimeout(80);
-        await page.screenshot({ path: path.join(htmlDir, `html_menu_outfit_anim_${key}_a.png`) });
-        await page.waitForTimeout(350);
-        await page.screenshot({ path: path.join(htmlDir, `html_menu_outfit_anim_${key}_b.png`) });
+        // Match Godot ticks 8 / 48 (was _a/_b — report could not pair)
+        await page.evaluate(() => {
+          if (typeof tick !== "undefined") tick = 8;
+          if (typeof draw === "function") draw();
+        });
+        await page.waitForTimeout(80);
+        await page.screenshot({ path: path.join(htmlDir, `html_menu_outfit_anim_${key}_8.png`) });
+        await page.evaluate(() => {
+          if (typeof tick !== "undefined") tick = 48;
+          if (typeof draw === "function") draw();
+        });
+        await page.waitForTimeout(80);
+        await page.screenshot({ path: path.join(htmlDir, `html_menu_outfit_anim_${key}_48.png`) });
       }
       console.log("[HTML] menu_outfits wardrobe", wardrobe.length);
     }
@@ -344,14 +483,49 @@ async function captureHtml() {
     // SETTINGS — HTML is a DOM overlay (#settings), not a canvas state
     try {
       await page.evaluate(() => {
+        // S1 same-state: HTML defaults music 100% · sfx 90%
+        try {
+          if (typeof musicVol !== "undefined") musicVol = 1;
+          if (typeof sfxVol !== "undefined") sfxVol = 0.9;
+          if (typeof MOUSE !== "undefined") { MOUSE.follow = 0.6; MOUSE.speed = 1.12; }
+          if (typeof applyMusicVol === "function") applyMusicVol();
+          if (typeof applySfxVol === "function") applySfxVol();
+        } catch (e) {}
         if (typeof openSettings === "function") openSettings();
         else {
           const el = document.getElementById("settings");
           if (el) el.classList.add("on");
         }
+        if (typeof syncSettingsUI === "function") syncSettingsUI();
       });
       await page.waitForTimeout(fast ? 300 : 500);
-      await page.screenshot({ path: path.join(htmlDir, "html_menu_settings.png") });
+      // Expand .set-card past max-height so Controls/Help/Reset/Done are in dual still
+      try {
+        await page.evaluate(() => {
+          const c = document.querySelector("#settings .set-card");
+          if (c) {
+            c.dataset.dualPrevMax = c.style.maxHeight || "";
+            c.dataset.dualPrevOverflow = c.style.overflow || "";
+            c.style.maxHeight = "none";
+            c.style.overflow = "visible";
+          }
+        });
+        const card = page.locator("#settings .set-card").first();
+        if (await card.count()) {
+          await card.screenshot({ path: path.join(htmlDir, "html_menu_settings.png") });
+        } else {
+          await page.screenshot({ path: path.join(htmlDir, "html_menu_settings.png") });
+        }
+        await page.evaluate(() => {
+          const c = document.querySelector("#settings .set-card");
+          if (c) {
+            c.style.maxHeight = c.dataset.dualPrevMax || "";
+            c.style.overflow = c.dataset.dualPrevOverflow || "";
+          }
+        });
+      } catch (_) {
+        await page.screenshot({ path: path.join(htmlDir, "html_menu_settings.png") });
+      }
       console.log("[HTML] menu_settings");
       await page.evaluate(() => {
         const el = document.getElementById("settings");
@@ -478,7 +652,20 @@ async function captureHtml() {
     await page.keyboard.press("KeyZ");
     await page.waitForTimeout(fast ? 600 : 1200);
     await page.keyboard.press("KeyZ");
-    await page.waitForTimeout(fast ? 900 : 1800);
+    await page.waitForTimeout(fast ? 400 : 600);
+    // F2 same-state play: freeze score/power/pos + pinned mumus (not live mid-fight drift)
+    await page.evaluate(() => {
+      if (window.__kamDual && window.__kamDual.forcePlayStill) {
+        window.__kamDual.forcePlayStill({ power: 1, score: 0, kills: 0, weapon: "spread", mumus: 6 });
+      } else if (window.__kamDual) {
+        window.__kamDual.setState("play");
+        if (window.__kamDual.clearField) window.__kamDual.clearField();
+        if (window.__kamDual.setPower) window.__kamDual.setPower(1);
+        if (window.__kamDual.setScore) window.__kamDual.setScore(0, 0);
+      }
+      if (typeof draw === "function") draw();
+    });
+    await page.waitForTimeout(fast ? 200 : 350);
     await page.screenshot({ path: path.join(htmlDir, "html_play.png") });
     console.log("[HTML] play");
     // Touch chrome dual — force #touch rail + joystick visible
@@ -523,6 +710,13 @@ async function captureHtml() {
     // Pause overlay (HTML #pausescreen when state=play && paused)
     try {
       await page.evaluate(() => {
+        try {
+          if (typeof musicVol !== "undefined") musicVol = 1;
+          if (typeof sfxVol !== "undefined") sfxVol = 0.9;
+          if (typeof MOUSE !== "undefined") { MOUSE.follow = 0.6; MOUSE.speed = 1.12; }
+          if (typeof applyMusicVol === "function") applyMusicVol();
+          if (typeof applySfxVol === "function") applySfxVol();
+        } catch (e) {}
         if (window.__kamDual && window.__kamDual.setPaused) window.__kamDual.setPaused(true);
         const ps = document.getElementById("pausescreen");
         if (ps) {
@@ -543,6 +737,34 @@ async function captureHtml() {
       console.log("[HTML] pause skip", e.message || e);
     }
 
+    // S14: HTML clear-gate still (hut + leek). Godot already writes godot_flow_cleargate.
+    try {
+      await page.evaluate(() => {
+        if (typeof newRun === "function") newRun();
+        if (window.__kamDual && window.__kamDual.setState) window.__kamDual.setState("play");
+        if (typeof run !== "undefined" && run) run.stageIdx = 0;
+        if (typeof spawnClearGate === "function") spawnClearGate();
+        if (typeof player !== "undefined" && player && clearPortal) {
+          player.x = clearPortal.x;
+          player.y = clearPortal.y + 36;
+          player.aim = -Math.PI / 2;
+          player.face = -Math.PI / 2;
+          player.dead = false;
+          player.iframe = 9999;
+        }
+        if (typeof clearMsgT !== "undefined") clearMsgT = 120;
+        if (typeof enemies !== "undefined" && enemies) enemies.length = 0;
+        if (typeof bullets !== "undefined" && bullets) bullets.length = 0;
+        if (typeof boss !== "undefined") boss = null;
+        if (typeof draw === "function") draw();
+      });
+      await page.waitForTimeout(fast ? 250 : 450);
+      await page.screenshot({ path: path.join(htmlDir, "html_flow_cleargate.png") });
+      console.log("[HTML] flow_cleargate");
+    } catch (e) {
+      console.log("[HTML] cleargate skip", e.message || e);
+    }
+
     // Force shop / stageclear / ends via __kamDual (closes over let state)
     try {
       await page.evaluate(() => {
@@ -551,6 +773,10 @@ async function captureHtml() {
         if (typeof draw === "function") draw();
       });
       await page.waitForTimeout(fast ? 400 : 700);
+      await page.evaluate(() => {
+        if (typeof tick !== "undefined") tick = 0; // HONEY_LINES[0] — match Godot dual_lock_tick
+        if (typeof draw === "function") draw();
+      });
       await page.screenshot({ path: path.join(htmlDir, "html_flow_shop.png") });
       console.log("[HTML] flow_shop");
       await page.evaluate(() => {
@@ -694,14 +920,74 @@ async function captureHtml() {
             if (window.__kamDual) {
               if (window.__kamDual.clearField) window.__kamDual.clearField();
               if (window.__kamDual.setPower) window.__kamDual.setPower(6);
+              // Same-state starter kit so mech optionShot matches Red Death columns
+              if (run) {
+                run.weapon = "laser";
+                if (!run.weapons || !run.weapons.length) run.weapons = ["laser"];
+                if (run.weapons.indexOf("laser") < 0) run.weapons.push("laser");
+              }
               if (typeof player !== "undefined" && player) {
                 player.face = -Math.PI / 2; player.aim = -Math.PI / 2;
                 player.x = PF.x + PF.w / 2; player.y = PF.y + PF.h - 120;
+                player.iframe = 9999; player.dead = false; player.focus = false;
               }
+              // Same-state HUD before cast
+              totalKills = 0; sessionScore = 0; graze = 0;
+              emblemToasts = []; flashMsg = null; newEmblems = [];
               window.__kamDual.setSpecial(k);
+              // Keep banner readable mid-window; suppress unlock chrome
+              emblemToasts = [];
+              if (flashMsg) flashMsg.t = 55;
+              // Sixth Sense: pin mid slowmo feel (HTML slowmoT)
+              if (k === "sixth" && typeof slowmoT !== "undefined") {
+                try { slowmoT = 200; } catch (e) {}
+              }
             }
           }, s);
-          await page.waitForTimeout(fast ? 220 : 400);
+          // Mech/bearzooka need longer settle for optionShot/carpet density (S8)
+          await page.waitForTimeout(s === "mech" || s === "bearzooka" ? (fast ? 260 : 360) : (fast ? 180 : 280));
+          await page.evaluate((k) => {
+            totalKills = 0; sessionScore = 0;
+            emblemToasts = [];
+            if (player) {
+              player.x = PF.x + PF.w / 2; player.y = PF.y + PF.h - 120;
+              player.face = -Math.PI / 2; player.aim = -Math.PI / 2;
+            }
+            // Freeze pshots for still so columns don't fly off before capture
+            if (k === "mech" || k === "bearzooka") {
+              if (typeof pshots !== "undefined" && pshots) {
+                // S8: if sparse, seed dual laser columns like Godot dual (optionShot from mech)
+                if (k === "mech" && pshots.length < 12 && typeof optionShot === "function" && player) {
+                  const face = player.aim !== undefined ? player.aim : -Math.PI / 2;
+                  let mx = player.x, my = player.y - 46;
+                  if (typeof fx !== "undefined" && fx) {
+                    for (let fi = 0; fi < fx.length; fi++) {
+                      if (fx[fi] && fx[fi].type === "mech") { mx = fx[fi].x; my = fx[fi].y; break; }
+                    }
+                  }
+                  pshots = [];
+                  // Live cadence: optionShot every 3f at laser spd 17 → 51px; 360ms ≈ 7 volleys
+                  for (let vol = 0; vol < 7; vol++) {
+                    try {
+                      optionShot(mx - 9, my, face, "laser");
+                      optionShot(mx + 9, my, face, "laser");
+                    } catch (e) {}
+                    const n = pshots.length;
+                    for (let j = Math.max(0, n - 2); j < n; j++) {
+                      if (pshots[j]) {
+                        pshots[j].x += Math.cos(face) * vol * 51;
+                        pshots[j].y += Math.sin(face) * vol * 51;
+                      }
+                    }
+                  }
+                }
+                for (let i = 0; i < pshots.length; i++) {
+                  if (pshots[i]) { pshots[i].vx = 0; pshots[i].vy = 0; }
+                }
+              }
+            }
+            if (typeof draw === "function") draw();
+          }, s);
           await page.screenshot({ path: path.join(htmlDir, `html_special_${s}.png`) });
         }
         console.log("[HTML] specials", specs.length);
@@ -733,13 +1019,37 @@ async function captureHtml() {
           ["vial", { power: 4, vialT: 120, vialHits: 3, iframe: 9999 }],
           ["phase", { power: 4, phaseT: 120, iframe: 9999 }],
           ["dash", { power: 4, dash: 12, dashAng: -Math.PI / 2, iframe: 9999 }],
-          ["bomb", { power: 4, bombFx: 30, iframe: 9999 }],
+          // S4: mid-window pink wash only (iframe 0 so Bobina solid; clear field)
+          ["bomb", { power: 4, bombFx: 30, iframe: 0 }],
         ];
         for (const [name, cfg] of auraShots) {
           await page.evaluate((c) => {
-            if (window.__kamDual && window.__kamDual.setAura) window.__kamDual.setAura(c);
+            if (window.__kamDual) {
+              if (window.__kamDual.clearField) window.__kamDual.clearField();
+              if (window.__kamDual.setAura) window.__kamDual.setAura(c);
+            }
+            // Re-pin still after clear
+            if (player) {
+              player.x = PF.x + PF.w / 2;
+              player.y = PF.y + PF.h - 120;
+              player.face = -Math.PI / 2;
+              player.aim = -Math.PI / 2;
+              player.dead = false;
+            }
+            totalKills = 0; sessionScore = 0; graze = 0;
+            emblemToasts = []; flashMsg = null; newEmblems = [];
+            if (typeof draw === "function") draw();
           }, cfg);
           await page.waitForTimeout(fast ? 100 : 160);
+          await page.evaluate(() => {
+            if (player && player.bombFx > 0) {
+              // hold mid-window (setAura may tick during wait)
+              player.bombFx = 30;
+              player.iframe = 0;
+            }
+            try { if (typeof tick !== "undefined") tick = 80; } catch (e) {}
+            if (typeof draw === "function") draw();
+          });
           await page.screenshot({ path: path.join(htmlDir, `html_aura_${name}.png`) });
         }
         console.log("[HTML] auras", 3 + auraShots.length);
@@ -818,28 +1128,99 @@ async function captureHtml() {
                 boss.x = bx; boss.y = by; boss.mtx = bx; boss.mty = by;
                 boss.stun = 9999; boss.specialT = 0; boss.dash = false;
                 boss.face = Math.PI / 2; bullets = []; pshots = []; dialog = null;
+                if (boss.maxhp) boss.hp = boss.maxhp;
+              }
+              emblemToasts = []; flashMsg = null; sessionScore = 0; totalKills = 0; graze = 0;
+              if (run) {
+                run.power = 6;
+                run.weapon = "laser";
+                if (!run.weapons || !run.weapons.length) run.weapons = ["laser"];
+                if (run.specials && run.specials.length) { /* keep */ } else run.specials = ["mech"];
+              }
+              if (player) {
+                player.x = PF.x + PF.w / 2; player.y = PF.y + PF.h - 100;
+                player.face = -Math.PI / 2; player.aim = -Math.PI / 2; player.iframe = 9999;
               }
             });
             await page.waitForTimeout(fast ? 40 : 60);
           }
           const tag = portrait || `boss${si}`;
           await page.screenshot({ path: path.join(htmlDir, `html_boss_${tag}.png`) });
-          // First boss: also capture intro dialog dual (HTML truth)
+          // First boss: special + live pattern + intro dialog (S9 product duals)
           if (si === 0) {
+            await page.evaluate(() => {
+              if (window.__kamDual && window.__kamDual.forceBossSpecial) {
+                window.__kamDual.forceBossSpecial();
+              }
+              // Re-pin still state (game loop may tick during wait)
+              if (typeof boss !== "undefined" && boss) {
+                const bx = PF.x + PF.w / 2, by = PF.y + 140;
+                boss.x = bx; boss.y = by; boss.mtx = bx; boss.mty = by;
+                boss.stun = 9999; boss.face = Math.PI / 2; boss.specialT = 160;
+              }
+              dialog = null; emblemToasts = []; sessionScore = 0; totalKills = 0; graze = 0;
+              if (typeof bullets !== "undefined" && bullets) {
+                for (let i = 0; i < bullets.length; i++) {
+                  if (bullets[i]) { bullets[i].vx = 0; bullets[i].vy = 0; }
+                }
+              }
+              if (typeof draw === "function") draw();
+            });
+            await page.waitForTimeout(fast ? 40 : 60);
+            await page.evaluate(() => {
+              dialog = null;
+              if (typeof bullets !== "undefined" && bullets) {
+                for (let i = 0; i < bullets.length; i++) {
+                  if (bullets[i]) { bullets[i].vx = 0; bullets[i].vy = 0; }
+                }
+              }
+              if (typeof draw === "function") draw();
+            });
+            await page.screenshot({ path: path.join(htmlDir, "html_boss_special.png") });
+            console.log("[HTML] boss_special");
+            await page.evaluate(() => {
+              if (window.__kamDual && window.__kamDual.forceBossPattern) {
+                window.__kamDual.forceBossPattern();
+              }
+              if (typeof boss !== "undefined" && boss) {
+                const bx = PF.x + PF.w / 2, by = PF.y + 140;
+                boss.x = bx; boss.y = by; boss.mtx = bx; boss.mty = by;
+                boss.stun = 9999; boss.face = Math.PI / 2; boss.specialT = 0;
+              }
+              dialog = null; flashMsg = null; emblemToasts = []; sessionScore = 0; totalKills = 0; graze = 0;
+              if (typeof bullets !== "undefined" && bullets) {
+                for (let i = 0; i < bullets.length; i++) {
+                  if (bullets[i]) { bullets[i].vx = 0; bullets[i].vy = 0; }
+                }
+              }
+              if (typeof draw === "function") draw();
+            });
+            await page.waitForTimeout(fast ? 40 : 60);
+            await page.evaluate(() => {
+              dialog = null; flashMsg = null;
+              if (typeof bullets !== "undefined" && bullets) {
+                for (let i = 0; i < bullets.length; i++) {
+                  if (bullets[i]) { bullets[i].vx = 0; bullets[i].vy = 0; }
+                }
+              }
+              if (typeof draw === "function") draw();
+            });
+            await page.screenshot({ path: path.join(htmlDir, "html_boss_ape_live.png") });
+            console.log("[HTML] boss_ape_live");
             await page.evaluate(() => {
               if (typeof boss === "undefined" || !boss) return;
               const bd = boss.data || {};
               const lines = (bd.intro && bd.intro.length)
                 ? bd.intro.slice()
                 : [{ w: 0, t: "You will not leave this jungle, little bear." }, { w: 1, t: "Watch me." }];
+              bullets = []; pshots = []; enemies = []; flashMsg = null; emblemToasts = [];
               if (typeof startDialog === "function") startDialog(lines, bd);
               else dialog = { boss: bd, queue: lines, i: 0, timer: 9999 };
               if (dialog) { dialog.timer = 9999; dialog.i = 0; }
               const bx = PF.x + PF.w / 2, by = PF.y + 200;
               boss.x = bx; boss.y = by; boss.mtx = bx; boss.mty = by;
-              boss.stun = 9999; boss.face = Math.PI / 2;
+              boss.stun = 9999; boss.face = Math.PI / 2; boss.specialT = 0;
               if (player) { player.x = bx; player.y = PF.y + 70; player.aim = Math.PI / 2; }
-              bullets = []; pshots = []; enemies = [];
             });
             await page.waitForTimeout(fast ? 160 : 240);
             await page.screenshot({ path: path.join(htmlDir, "html_boss_dialog.png") });
@@ -847,6 +1228,29 @@ async function captureHtml() {
           }
         }
         console.log("[HTML] bosses 7");
+      }
+      // F6: mechanics (bleed + graze) + pickups vacuum — pair with Godot stills
+      if (want("pickups") || want("mechanics")) {
+        await page.evaluate(() => {
+          if (window.__kamDual && window.__kamDual.forcePickupsVacuum) {
+            window.__kamDual.forcePickupsVacuum();
+          }
+          if (typeof draw === "function") draw();
+        });
+        await page.waitForTimeout(fast ? 120 : 200);
+        await page.screenshot({ path: path.join(htmlDir, "html_pickups_vacuum.png") });
+        console.log("[HTML] pickups_vacuum");
+      }
+      if (want("mechanics")) {
+        await page.evaluate(() => {
+          if (window.__kamDual && window.__kamDual.forceMechanicsStill) {
+            window.__kamDual.forceMechanicsStill();
+          }
+          if (typeof draw === "function") draw();
+        });
+        await page.waitForTimeout(fast ? 120 : 200);
+        await page.screenshot({ path: path.join(htmlDir, "html_mechanics_bleed_graze.png") });
+        console.log("[HTML] mechanics_bleed_graze");
       }
     } catch (e) {
       console.log("[HTML] phase3 combat skip", e.message || e);
@@ -936,13 +1340,20 @@ function writeIndex() {
       ["html_play.png", "godot_play.png", "Play"],
       ["html_flow_touch.png", "godot_flow_touch.png", "Touch chrome"],
       ["html_flow_pause.png", "godot_flow_pause.png", "Pause"],
+      ["html_flow_cleargate.png", "godot_flow_cleargate.png", "Clear gate"],
       ["html_flow_shop.png", "godot_flow_shop.png", "Shop"],
       ["html_flow_stageclear.png", "godot_flow_stageclear.png", "Stage clear"],
       ["html_end_gameover.png", "godot_end_gameover.png", "Game over"],
       ["html_end_win.png", "godot_end_win.png", "Win"],
     );
   }
-  if (want("power6")) pairs.push(["html_play_firing.png", "godot_play_power6.png", "Combat"]);
+  // Prefer same-name play_firing (Godot now also writes godot_play_firing); fallback power6
+  if (want("power6")) {
+    const gFire = godotShots.includes("godot_play_firing.png")
+      ? "godot_play_firing.png"
+      : "godot_play_power6.png";
+    pairs.push(["html_play_firing.png", gFire, "Combat"]);
+  }
   if (want("weapons")) {
     for (const w of ["laser","homing","wave","scatter","gatling","grenade","voidripper","lotus","shock","spread"]) {
       const h = `html_wep_${w}.png`, g = `godot_wep_${w}.png`;
@@ -987,30 +1398,38 @@ function writeIndex() {
     }
   }
   if (want("mechanics")) {
-    if (godotShots.includes("godot_mechanics_bleed_graze.png")) {
-      pairs.push(["", "godot_mechanics_bleed_graze.png", "Mechanics · power bleed + graze"]);
+    const hm = "html_mechanics_bleed_graze.png", gm = "godot_mechanics_bleed_graze.png";
+    if (htmlShots.includes(hm) || godotShots.includes(gm)) {
+      pairs.push([hm, gm, "Mechanics · power bleed + graze"]);
     }
   }
   if (want("pickups") || want("mechanics")) {
-    if (godotShots.includes("godot_pickups_vacuum.png")) {
-      pairs.push(["", "godot_pickups_vacuum.png", "Pickups · collect-line vacuum"]);
+    const hp = "html_pickups_vacuum.png", gp = "godot_pickups_vacuum.png";
+    if (htmlShots.includes(hp) || godotShots.includes(gp)) {
+      pairs.push([hp, gp, "Pickups · collect-line vacuum"]);
     }
   }
   if (want("bosses")) {
-    for (const f of godotShots.filter((x) => x.startsWith("godot_boss_") && !x.includes("dialog") && !x.includes("live"))) {
+    for (const f of godotShots.filter((x) => x.startsWith("godot_boss_") && !x.includes("dialog") && !x.includes("live") && !x.includes("special") && !x.includes("wynn_hell"))) {
       const key = f.replace("godot_boss_", "").replace(".png", "");
       pairs.push([`html_boss_${key}.png`, f, `Boss · ${key}`]);
     }
-    for (const f of htmlShots.filter((x) => x.startsWith("html_boss_") && !x.includes("dialog"))) {
+    for (const f of htmlShots.filter((x) => x.startsWith("html_boss_") && !x.includes("dialog") && !x.includes("live") && !x.includes("special"))) {
       const key = f.replace("html_boss_", "").replace(".png", "");
       const g = `godot_boss_${key}.png`;
       if (!pairs.some((p) => p[0] === f)) pairs.push([f, g, `Boss · ${key}`]);
     }
+    if (godotShots.includes("godot_boss_special.png") || htmlShots.includes("html_boss_special.png")) {
+      pairs.push(["html_boss_special.png", "godot_boss_special.png", "Boss · ape special (Diamond Hands)"]);
+    }
+    if (godotShots.includes("godot_boss_ape_live.png") || htmlShots.includes("html_boss_ape_live.png")) {
+      pairs.push(["html_boss_ape_live.png", "godot_boss_ape_live.png", "Boss · ape live danmaku"]);
+    }
+    if (godotShots.includes("godot_boss_wynn_hell.png") || htmlShots.includes("html_boss_wynn_hell.png")) {
+      pairs.push(["html_boss_wynn_hell.png", "godot_boss_wynn_hell.png", "Boss · Wynn hell"]);
+    }
     if (godotShots.includes("godot_boss_dialog.png") || htmlShots.includes("html_boss_dialog.png")) {
       pairs.push(["html_boss_dialog.png", "godot_boss_dialog.png", "Boss · intro dialog"]);
-    }
-    if (godotShots.includes("godot_boss_ape_live.png")) {
-      pairs.push(["html_boss_ape.png", "godot_boss_ape_live.png", "Boss · ape live ambience"]);
     }
   }
   if (want("wardrobe")) {
@@ -1018,6 +1437,14 @@ function writeIndex() {
       const key = f.replace("godot_menu_outfit_", "").replace(".png", "");
       const h = `html_menu_outfit_${key}.png`;
       if (htmlShots.includes(h) || godotShots.includes(f)) pairs.push([h, f, `Outfit menu · ${key}`]);
+    }
+    // Anim ticks 8/48 (F5 — pair HTML↔Godot same stem)
+    for (const f of godotShots.filter((x) => x.includes("menu_outfit_anim_"))) {
+      const stem = f.replace("godot_", "").replace(".png", "");
+      const h = `html_${stem}.png`;
+      if (htmlShots.includes(h) || godotShots.includes(f)) {
+        pairs.push([h, f, `Outfit anim · ${stem.replace("menu_outfit_anim_", "")}`]);
+      }
     }
   }
 
@@ -1032,7 +1459,11 @@ function writeIndex() {
   // Extra Godot-only rows: only when their group is wanted (or no filter)
   const extraGodot = godotShots.filter((f) => {
     if (f.includes("bobina_") || f.includes("gif_")) return want("anims") || want("faces");
-    if (f.includes("menu_outfit_anim_")) return want("wardrobe");
+    // Outfit anims are paired above when both sides exist; only show Godot-only leftovers
+    if (f.includes("menu_outfit_anim_")) {
+      const stem = f.replace("godot_", "");
+      return (want("wardrobe") || want("anims")) && !htmlShots.includes(`html_${stem}`);
+    }
     if (f.includes("play_face_") || f.includes("hud_face_")) return want("faces");
     return false;
   });
