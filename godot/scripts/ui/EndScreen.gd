@@ -174,8 +174,16 @@ func _draw_win() -> void:
 		cimg = AssetBank.get_tex("win")  # fallback key
 	if cimg:
 		ctx.save()
+		# HTML shadowBlur rides the clipped drawImage. draw_image ignores
+		# shadow, so fill the same round rect first (transparent body, glow only),
+		# the same way the stage-clear banner does.
 		ctx.shadow_color("rgba(255,180,80,0.5)")
 		ctx.shadow_blur(22)
+		ctx.fill_style("rgba(0,0,0,0)")
+		ctx.begin_path()
+		ctx.round_rect(ix, iy, iw2, ih2, 14)
+		ctx.fill()
+		ctx.shadow_blur(0)
 		_cover_image(cimg, ix, iy, iw2, ih2, 14)
 		ctx.restore()
 		ctx.stroke_style("rgba(255,210,120,0.8)")

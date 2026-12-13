@@ -55,7 +55,7 @@ Source dual: `tools/port/playtest_out/index.html` (regenerate with `npm run port
 | S14 | Clear gate | Leek is a border-box radius-10 tile. Banner clip is a rounded rect. Glow is the sampled shadow, not CSS box-shadow. Hut draws when the portal is null. Portal lighter stays omitted on purpose. Same-run 2026-10-21: both cores are dark, both huts show SHOP, Godot honey is the vector pot, and the guest HUD matches (Red Death, SKOL Mech, Kuma Katana, Honeycomb, 15 heads). Emoji stay tofu. Not export-played |
 | S15 | Boss death ring | WorldDraw now passes deadT into drawBoss. Not on a boss-death still yet |
 | S16 | Shots and bullets | Laser bolts use roundRect capsules (rounded ends on the Godot still). HTML bolts had left the frame, so the pair is not same-position. Enemy outer disc replaced with shadowBlur 7; not on a bullet still |
-| S17 | Ends HUD | Game-over dim shows the side HUD on both (2026-10-13 right-edge crop). Win photo is a rounded cover crop. Full end screen not export-played. Color emoji still tofu |
+| S17 | Ends HUD | Game-over dim shows the side HUD on both (2026-10-13 right-edge crop). Win photo is a rounded cover crop, and its halo is the same sampled round-rect glow as the stage banner (draw_image ignores shadow). Full end screen not export-played. Color emoji still tofu |
 
 ---
 
@@ -103,6 +103,7 @@ Source dual: `tools/port/playtest_out/index.html` (regenerate with `npm run port
 | 2026-11-02 | help copy | How to Play subtitle, one row per bind, and the long item/mechanic blurbs. Consumable use stays a tap (the live key edge, not the stale HOLD sentence). Desktop leaderboard header is PLAYER (tap profile). Export play on :3001: Settings → How to Play shows that subtitle and the bind rows |
 | 2026-11-05 | controls copy | Controls subtitle, follow and speed sliders, BIND_LIST order, and keyboard-only names (SPACE, no joy suffix). Waiting text is press…. Reset and Done stay outside the scroll. Joy rebind still applies. Export play on :3001: Settings → Controls shows that card. S1/S2/S3/S6/S14 stay open |
 | 2026-12-13 | sound + petals | Sound card holds volume, the playlist, and previous / next / now playing. The title chip is gone. Pause keeps its volume sliders and opens the same card under Resume. Lotus is one baked teardrop (HTML shadowBlur once; Godot skips the per-petal ear clip). Headless 160-petal CPU was 8.8ms against 384ms for the old path. Dev `/godot/` export is `--no-mirror` and was not browser-played. S10, S11, and S14 stay open |
+| 2026-12-13 | S14 reread + win halo | Clear-gate portal, hut, SHOP label, and leek tile were re-read against HTML. Hole, hut, omitted portal lighter, sampled leek glow, and the vector honey pot stay as accepted. Win photo now paints that same sampled halo before the cover crop. Headless still: halo green 0.141 against backdrop 0.071. Dev `/godot/` export is `--no-mirror` and was not browser-played. S14 and S17 stay open |
 | 2026-11-05 | name prompt | Submit card used the HTML title, score line, X-handle field, Save, and Skip. Superseded: publishing now requires Bobina sign-in on HTML and Godot. Skip still stays on the result. S17 stays open |
 | 2026-11-05 | touch title | Portrait hint is the HTML line: joystick moves, tap FIRE toggles auto-fire (off by default). Source match. Not a portrait export play |
 | 2026-10-18 | S14 harness | Core HTML shots now write `html_flow_cleargate`. Portal lighter stays off in Godot |
@@ -129,7 +130,7 @@ Source dual: `tools/port/playtest_out/index.html` (regenerate with `npm run port
 Living queue is the Open SOFT table above. Do not treat a still as a close until a fresh `/godot/` export is played.
 
 1. **S14** Same-run pair is in (2026-10-21). The hole and the hut match. Leek glow is sampled, not a CSS gaussian. Still needs a fresh `/godot/` export play.  
-2. **S5 / S13 / S17** Play that same export. Glyph raster, shop keys, and the full end screens are still code-plus-still.  
+2. **S5 / S13 / S17** Play that same export. Glyph raster and shop keys are still code-plus-still. The win photo halo is wired; the full end screen is not export-played.  
 3. **S1** 540p settings footer stayed pinned on the 2026-10-22 export. Bear emoji stays tofu on this Godot.  
 4. **S3** Pause card played on that export (Resume at the bottom). Scrollbar stays hidden; blur is still sampled.  
 5. **S6** Stage background seed. **S7** outfit lids. **S8** special density.  
