@@ -237,12 +237,12 @@
   #ps-menu{ margin-top:10px; width:100%; min-height:46px; border:1px solid rgba(255,255,255,0.2); border-radius:12px; cursor:pointer; background:rgba(255,255,255,0.06); color:#e8cfe0; font-size:14px; font-weight:bold; -webkit-tap-highlight-color:transparent; touch-action:manipulation; }
   #ps-menu:active{ background:rgba(255,255,255,0.14); }
   /* Display entry points — match Controls / Settings secondary buttons (were bare browser buttons) */
-  #ps-display, #set-display{
+  #ps-display, #set-display, #ps-sound, #set-sound{
     margin-top:10px; width:100%; min-height:44px; border:1px solid rgba(143,208,255,0.4); border-radius:12px;
     cursor:pointer; background:rgba(143,208,255,0.12); color:#bfe6ff; font-size:14px; font-weight:bold;
     touch-action:manipulation; -webkit-tap-highlight-color:transparent; font-family:inherit;
   }
-  #ps-display:active, #set-display:active{ background:rgba(143,208,255,0.24); }
+  #ps-display:active, #set-display:active, #ps-sound:active, #set-sound:active{ background:rgba(143,208,255,0.24); }
   #disp-close{
     margin-top:14px; width:100%; min-height:46px; border:1px solid rgba(255,255,255,0.18); border-radius:12px;
     cursor:pointer; background:rgba(255,120,190,0.14); color:#ffd6ea; font-size:15px; font-weight:bold;
@@ -363,37 +363,32 @@
     display:flex; align-items:center; gap:8px; min-width:0; max-width:100%; overflow:hidden; box-shadow:0 0 18px rgba(255,90,140,.25); }
   #bobinaAuth .who img{ width:22px; height:22px; border-radius:50%; object-fit:cover; flex:0 0 auto; }
   #bobinaAuth .who a{ background:none; box-shadow:none; padding:0; color:#ffd0e4; min-width:0; }
-  /* Now playing — title top-left. Settings uses .np-row inside the card. */
-  #nowplay{ position:fixed; top:calc(10px + var(--my, 0px)); left:calc(12px + var(--mx, 0px));
-    z-index:17; display:none; align-items:center; gap:6px; box-sizing:border-box;
-    width:min(340px, calc(var(--cw, 960px) * 0.38)); max-width:min(340px, calc(var(--cw, 960px) * 0.38));
-    padding:3px 8px 3px 3px; background:rgba(20,10,28,0.82); border:1px solid rgba(255,120,190,0.45);
-    border-radius:999px; box-shadow:0 2px 10px rgba(0,0,0,.35); pointer-events:auto; }
-  body.on-title #nowplay{ display:flex; }
-  body.touch.on-title #nowplay{ top:calc(8px + var(--my, 0px)); left:calc(8px + var(--mx, 0px)); }
-  #nowplay button, .np-row button{
+  /* Now playing lives in the Sound card, not on the title. */
+  .np-row button{
     flex:0 0 auto; width:32px; height:28px; border:0; border-radius:8px; cursor:pointer;
     background:linear-gradient(180deg,#ff5b8d,#c42a5c); color:#fff; font-weight:900; font-size:12px;
     font-family:inherit; -webkit-tap-highlight-color:transparent; touch-action:manipulation; }
-  #nowplay button:active, .np-row button:active{ filter:brightness(1.08); }
-  #nowplay .np-title, .np-row .np-title{
+  .np-row button:active{ filter:brightness(1.08); }
+  .np-row .np-title{
     flex:1 1 auto; min-width:0; color:#ffd6ea; font-size:12px; font-weight:700;
     white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .np-row{ display:flex; align-items:center; gap:8px; margin-top:8px; min-width:0; }
-  #display{ position:fixed; inset:0; z-index:48; display:none; align-items:center; justify-content:center; padding:14px;
+  #display, #sound{ position:fixed; inset:0; z-index:48; display:none; align-items:center; justify-content:center; padding:14px;
     background:radial-gradient(700px 520px at 50% 40%,rgba(20,28,48,0.94),rgba(6,4,12,0.97)); -webkit-backdrop-filter:blur(4px); backdrop-filter:blur(4px); }
-  #display.on{ display:flex; }
+  #sound{ z-index:50; }
+  #display.on, #sound.on{ display:flex; }
+  #snd-close{
+    margin-top:14px; width:100%; min-height:46px; border:1px solid rgba(255,255,255,0.18); border-radius:12px;
+    cursor:pointer; background:rgba(255,120,190,0.14); color:#ffd6ea; font-size:15px; font-weight:bold;
+    touch-action:manipulation; -webkit-tap-highlight-color:transparent; font-family:inherit;
+  }
+  #snd-close:active{ background:rgba(255,120,190,0.26); }
 
 </style>
 </head>
 <body>
 
 <div id="bobinaAuth" aria-live="polite"></div>
-<div id="nowplay" aria-label="Now playing">
-  <button type="button" id="np-prev" aria-label="Previous track">◀</button>
-  <span class="np-title" id="np-title">Bobina's lofi</span>
-  <button type="button" id="np-next" aria-label="Next track">▶</button>
-</div>
 <div id="rotate"><div class="ic">📱</div>Rotate to landscape<small>Bobina slays Mumus best in landscape mode</small></div>
 <div id="wrap"><canvas id="c" width="960" height="540"></canvas></div>
 <div id="fsbtn" title="Fullscreen (F)">⛶</div>
@@ -462,6 +457,7 @@
     <div class="set-row"><label>Movement Speed <span id="pz-speed-v">1.12×</span></label><input id="pz-speed" type="range" min="70" max="160" step="1"></div>
   </div>
   <button id="ps-resume">▶ RESUME</button>
+  <button id="ps-sound">🔊 Sound</button>
   <button id="ps-display">🖥 Display</button>
   <button id="ps-keybinds">🎮 Controls</button>
   <button id="ps-menu">⌂ RETURN TO MENU</button>
@@ -528,25 +524,33 @@
   </div>
   <button id="disp-close" type="button">Done</button>
 </div></div>
-<div id="settings"><div class="set-card">
-  <div class="set-title">⚙ SETTINGS</div>
-  <div class="set-sub">Audio, mouse controls &amp; speedrun</div>
-  <div class="set-sec">Audio</div>
+<div id="sound"><div class="set-card">
+  <div class="set-title">🔊 SOUND</div>
+  <div class="set-sub">Volume, playlist &amp; the track that's on</div>
+  <div class="set-sec">Music</div>
   <div class="set-row">
     <label>🎵 Music Volume <span id="set-music-v">100%</span></label>
     <input id="set-music" type="range" min="0" max="100" step="1">
-    <div class="set-hint">Bobina's lofi playlist.</div>
+    <div class="set-hint">Bobina's lofi playlist. Previous and next keep shuffle on.</div>
     <div class="np-row" aria-label="Now playing">
-      <button type="button" id="set-np-prev" aria-label="Previous track">◀</button>
-      <span class="np-title" id="set-np-title">Bobina's lofi</span>
-      <button type="button" id="set-np-next" aria-label="Next track">▶</button>
+      <button type="button" id="snd-prev" aria-label="Previous track">◀</button>
+      <span class="np-title" id="snd-title">Bobina's lofi</span>
+      <button type="button" id="snd-next" aria-label="Next track">▶</button>
     </div>
   </div>
+  <div class="set-sec">Effects</div>
   <div class="set-row">
     <label>🔊 Sound FX <span id="set-sfx-v">90%</span></label>
     <input id="set-sfx" type="range" min="0" max="100" step="1">
     <div class="set-hint">Shots, hits, pickups and jingles.</div>
   </div>
+  <button id="snd-close" type="button">Done</button>
+</div></div>
+<div id="settings"><div class="set-card">
+  <div class="set-title">⚙ SETTINGS</div>
+  <div class="set-sub">Sound, speedrun &amp; display</div>
+  <div class="set-sec">Sound</div>
+  <button id="set-sound">🔊 Sound — volume, playlist &amp; tracks</button>
   <div class="set-sec">Gameplay</div>
   <div class="set-row">
     <label>🏁 Speedrun Mode <span id="set-speedrun-v">OFF</span></label>
@@ -1002,11 +1006,9 @@ function ytNowTitle(){
 function paintNowPlay(){
   var t=ytNowTitle();
   if(!t) t=(lofiOn&&ytWant)?"Bobina's lofi…":"Bobina's lofi";
-  ['np-title','set-np-title'].forEach(function(id){
-    var n=document.getElementById(id);
-    if(!n||n.textContent===t) return;
-    n.textContent=t; n.title=t;
-  });
+  var n=document.getElementById('snd-title');
+  if(!n||n.textContent===t) return;
+  n.textContent=t; n.title=t;
 }
 window.onYouTubeIframeAPIReady=function(){
   try{
@@ -1047,11 +1049,6 @@ window.onYouTubeIframeAPIReady=function(){
 };
 function musicPlay(){ ytWant=true; ytKickUntil=Date.now()+12000; ytKick(); }
 setInterval(paintNowPlay, 1000);
-(function(){
-  var npPrev=document.getElementById('np-prev'), npNext=document.getElementById('np-next');
-  if(npPrev) npPrev.addEventListener('click', function(){ lofiOn=true; ytDoStep(-1); });
-  if(npNext) npNext.addEventListener('click', function(){ lofiOn=true; ytDoStep(1); });
-})();
 function musicPause(){ ytWant=false; ytKickUntil=0; try{ if(ytPlayer) ytPlayer.pauseVideo(); }catch(e){} ytPost('pauseVideo'); }
 setInterval(function(){ if(ytWant && Date.now()<ytKickUntil) ytKick(); }, 1000);
 // Sound-enable verification gate — the tap is the user gesture browsers require to autoplay audio
@@ -1356,15 +1353,15 @@ function syncSettingsUI(){ const f=document.getElementById('set-follow'), s=docu
   if(sr){ sr.classList.toggle('on',speedrun); document.getElementById('set-speedrun-v').textContent=speedrun?'ON':'OFF'; } }
 function openSettings(){ syncSettingsUI(); if(setEl) setEl.classList.add('on'); }
 function closeSettings(){ if(setEl) setEl.classList.remove('on'); }
-function anyModalOpen(){ const kb=document.getElementById('keybinds'); const disp=document.getElementById('display'); return (setEl&&setEl.classList.contains('on')) || (helpEl&&helpEl.classList.contains('on')) || (kb&&kb.classList.contains('on')) || (disp&&disp.classList.contains('on')) || (typeof shoutEl!=='undefined'&&shoutEl&&shoutEl.classList.contains('on')) || (typeof NE!=='undefined'&&NE&&NE.classList.contains('on')); }
+function anyModalOpen(){ const kb=document.getElementById('keybinds'); const disp=document.getElementById('display'); const snd=document.getElementById('sound'); return (setEl&&setEl.classList.contains('on')) || (helpEl&&helpEl.classList.contains('on')) || (kb&&kb.classList.contains('on')) || (disp&&disp.classList.contains('on')) || (snd&&snd.classList.contains('on')) || (typeof shoutEl!=='undefined'&&shoutEl&&shoutEl.classList.contains('on')) || (typeof NE!=='undefined'&&NE&&NE.classList.contains('on')); }
 (function(){ const f=document.getElementById('set-follow'), s=document.getElementById('set-speed');
   if(f) f.addEventListener('input',()=>{ MOUSE.follow=parseInt(f.value)/100; document.getElementById('set-follow-v').textContent=f.value+'%'; try{localStorage.setItem('bobina_follow',String(MOUSE.follow));}catch(e){} });
   if(s) s.addEventListener('input',()=>{ MOUSE.speed=parseInt(s.value)/100; document.getElementById('set-speed-v').textContent=MOUSE.speed.toFixed(2)+'×'; try{localStorage.setItem('bobina_mspeed',String(MOUSE.speed));}catch(e){} });
   const mu=document.getElementById('set-music'), sx=document.getElementById('set-sfx'), sr=document.getElementById('set-speedrun');
   if(mu) mu.addEventListener('input',()=>{ musicVol=parseInt(mu.value)/100; document.getElementById('set-music-v').textContent=mu.value+'%'; applyMusicVol(); try{localStorage.setItem('bobina_musicvol',String(musicVol));}catch(e){} });
-  var setPrev=document.getElementById('set-np-prev'), setNext=document.getElementById('set-np-next');
-  if(setPrev) setPrev.addEventListener('click', function(){ lofiOn=true; ytDoStep(-1); });
-  if(setNext) setNext.addEventListener('click', function(){ lofiOn=true; ytDoStep(1); });
+  var sndPrev=document.getElementById('snd-prev'), sndNext=document.getElementById('snd-next');
+  if(sndPrev) sndPrev.addEventListener('click', function(){ lofiOn=true; ytDoStep(-1); });
+  if(sndNext) sndNext.addEventListener('click', function(){ lofiOn=true; ytDoStep(1); });
   if(sx) sx.addEventListener('input',()=>{ sfxVol=parseInt(sx.value)/100; document.getElementById('set-sfx-v').textContent=sx.value+'%'; applySfxVol(); try{localStorage.setItem('bobina_sfxvol',String(sfxVol));}catch(e){} });
   if(sx) sx.addEventListener('change',()=>{ try{ initMaster(); applySfxVol(); sfx('item'); }catch(e){} });   // preview beep at the new level
   if(sr) sr.addEventListener('click',()=>{ speedrun=!speedrun; sr.classList.toggle('on',speedrun); document.getElementById('set-speedrun-v').textContent=speedrun?'ON':'OFF'; try{localStorage.setItem('bobina_speedrun',speedrun?'1':'0');}catch(e){} try{ sfx('item'); }catch(e){} });
@@ -4188,6 +4185,18 @@ function drawMumu(e){
   ctx.restore();
 }
 function drawBullet(b){ ctx.save(); ctx.translate(b.x,b.y); ctx.shadowColor=b.col; ctx.shadowBlur=7; ctx.fillStyle=b.col; ctx.beginPath(); ctx.arc(0,0,b.r,0,7); ctx.fill(); if(b.hp>0){ ctx.strokeStyle='#fff'; ctx.lineWidth=1.5; ctx.beginPath(); ctx.arc(0,0,b.r-1,0,7); ctx.stroke(); } ctx.shadowBlur=0; ctx.fillStyle='rgba(255,255,255,0.92)'; ctx.beginPath(); ctx.arc(-b.r*0.25,-b.r*0.25,b.r*0.42,0,7); ctx.fill(); ctx.restore(); }
+let _lotusPetal=null;
+function lotusPetalImg(){
+  if(_lotusPetal) return _lotusPetal;
+  const S=64, c=document.createElement('canvas'); c.width=S; c.height=S;
+  const g=c.getContext('2d');
+  g.translate(S/2, S/2);
+  g.shadowColor='#ff8ac0'; g.shadowBlur=8;
+  g.fillStyle='#ffd0e6'; g.beginPath(); g.moveTo(0,-5.6); g.quadraticCurveTo(3.2,-1,0,4.2); g.quadraticCurveTo(-3.2,-1,0,-5.6); g.fill();
+  g.fillStyle='#ff5b9d'; g.beginPath(); g.moveTo(0,-3); g.quadraticCurveTo(1.4,-0.4,0,2.6); g.quadraticCurveTo(-1.4,-0.4,0,-3); g.fill();
+  g.fillStyle='#fff'; g.beginPath(); g.arc(0,-4.1,0.7,0,7); g.fill();
+  _lotusPetal=c; return c;
+}
 function drawPShot(s){ ctx.save(); ctx.translate(s.x,s.y);
   if(s.gat){ // Mumina's Gatling — green laser bolt
     ctx.shadowColor='#7ed957'; ctx.shadowBlur=10; ctx.fillStyle='#d6ffb0'; ctx.beginPath(); ctx.roundRect(-1.6,-8,3.2,16,2); ctx.fill(); ctx.fillStyle='#3fbf2f'; ctx.fillRect(-0.8,-8,1.6,16); ctx.restore(); return; }
@@ -4198,11 +4207,9 @@ function drawPShot(s){ ctx.save(); ctx.translate(s.x,s.y);
     ctx.rotate(Math.atan2(s.vy,s.vx)+Math.PI/2); ctx.shadowColor='#9d6bff'; ctx.shadowBlur=12;
     ctx.fillStyle='rgba(157,107,255,0.9)'; ctx.beginPath(); ctx.moveTo(0,-12); ctx.lineTo(3.2,0); ctx.lineTo(0,12); ctx.lineTo(-3.2,0); ctx.closePath(); ctx.fill();
     ctx.fillStyle='#160530'; ctx.beginPath(); ctx.ellipse(0,0,1.4,8,0,0,7); ctx.fill(); ctx.restore(); return; }
-  if(s.petal){ // Lotus Petals — a pink teardrop flower petal (distinct from the banana ellipse)
-    ctx.rotate(Math.atan2(s.vy,s.vx)+Math.PI/2+tick*0.25); ctx.shadowColor='#ff8ac0'; ctx.shadowBlur=8;
-    ctx.fillStyle='#ffd0e6'; ctx.beginPath(); ctx.moveTo(0,-5.6); ctx.quadraticCurveTo(3.2,-1,0,4.2); ctx.quadraticCurveTo(-3.2,-1,0,-5.6); ctx.fill();
-    ctx.fillStyle='#ff5b9d'; ctx.beginPath(); ctx.moveTo(0,-3); ctx.quadraticCurveTo(1.4,-0.4,0,2.6); ctx.quadraticCurveTo(-1.4,-0.4,0,-3); ctx.fill();
-    ctx.fillStyle='#fff'; ctx.beginPath(); ctx.arc(0,-4.1,0.7,0,7); ctx.fill(); ctx.restore(); return; }
+  if(s.petal){ // Lotus Petals — same teardrop, baked once so shadowBlur is not a per-petal gaussian
+    ctx.rotate(Math.atan2(s.vy,s.vx)+Math.PI/2+tick*0.25);
+    const im=lotusPetalImg(); ctx.drawImage(im, -im.width/2, -im.height/2); ctx.restore(); return; }
   if(s.zap){ // Shock & Awe — jagged electric bolt
     ctx.rotate(Math.atan2(s.vy,s.vx)+Math.PI/2); ctx.shadowColor='#8fd0ff'; ctx.shadowBlur=11; ctx.lineCap='round';
     ctx.strokeStyle='#eaf6ff'; ctx.lineWidth=2; ctx.beginPath(); ctx.moveTo(0,-8); ctx.lineTo(2.4,-2); ctx.lineTo(-2.4,2); ctx.lineTo(0,8); ctx.stroke(); ctx.strokeStyle='#5fb0ff'; ctx.lineWidth=0.9; ctx.stroke(); ctx.restore(); return; }
@@ -5589,6 +5596,8 @@ function syncDisplayUI(){
 }
 function openDisplay(){ syncDisplayUI(); const d=document.getElementById('display'); if(d) d.classList.add('on'); }
 function closeDisplay(){ const d=document.getElementById('display'); if(d) d.classList.remove('on'); }
+function openSound(){ try{ syncSettingsUI(); }catch(e){} try{ syncPauseUI(); }catch(e2){} paintNowPlay(); const d=document.getElementById('sound'); if(d) d.classList.add('on'); }
+function closeSound(){ const d=document.getElementById('sound'); if(d) d.classList.remove('on'); try{ syncPauseUI(); }catch(e){} }
 function drawDebugLayer(){
   try{
     const fps = (typeof _lastFrame==='number' && typeof performance!=='undefined')
@@ -5619,6 +5628,10 @@ function drawDebugLayer(){
   const d=document.getElementById('display'); if(d) d.addEventListener('click',e=>{ if(e.target===d) closeDisplay(); });
   const sd=document.getElementById('set-display'); if(sd) sd.addEventListener('click', openDisplay);
   const pd=document.getElementById('ps-display'); if(pd) pd.addEventListener('click', openDisplay);
+  const ss=document.getElementById('set-sound'); if(ss) ss.addEventListener('click', openSound);
+  const psnd=document.getElementById('ps-sound'); if(psnd) psnd.addEventListener('click', openSound);
+  const scl=document.getElementById('snd-close'); if(scl) scl.addEventListener('click', closeSound);
+  const snd=document.getElementById('sound'); if(snd) snd.addEventListener('click',e=>{ if(e.target===snd) closeSound(); });
 })();
 
 // ---- Fullscreen ----
