@@ -348,20 +348,38 @@
   #kb-reset{ margin-top:12px; width:100%; min-height:42px; border:1px solid rgba(255,140,200,0.4); border-radius:11px; cursor:pointer; background:rgba(255,140,200,0.12); color:#ffd6ea; font-size:13px; font-weight:bold; }
   #kb-done{ margin-top:10px; width:100%; min-height:46px; border:1px solid rgba(255,255,255,0.18); border-radius:12px; cursor:pointer; background:rgba(143,208,255,0.16); color:#bfe6ff; font-size:15px; font-weight:bold; }
 
-  /* Bobina login — title menu only (hidden during play / stages) */
-  #bobinaAuth{ position:fixed; left:50%; bottom:calc(52px + env(safe-area-inset-bottom)); transform:translateX(-50%);
-    z-index:18; display:none; align-items:center; justify-content:center; gap:10px; flex-wrap:wrap;
-    max-width:min(920px,96vw); font:13px/1.2 "Trebuchet MS",system-ui,sans-serif; color:#f5e6ef; pointer-events:auto; }
+  /* Bobina login — title only, top-right of the canvas so it does not cover Start or the social chips */
+  #bobinaAuth{ position:fixed; top:calc(10px + var(--my, 0px)); right:calc(12px + var(--mx, 0px)); left:auto; bottom:auto; transform:none;
+    z-index:18; display:none; align-items:center; justify-content:flex-end; gap:8px; flex-wrap:nowrap;
+    max-width:min(280px, calc(var(--cw, 960px) * 0.34)); font:13px/1.2 "Trebuchet MS",system-ui,sans-serif; color:#f5e6ef; pointer-events:auto; }
   body.on-title #bobinaAuth{ display:flex; }
-  body.touch.on-title #bobinaAuth{ bottom:calc(10px + env(safe-area-inset-bottom)); }
+  body.touch.on-title #bobinaAuth{ top:calc(8px + var(--my, 0px)); right:calc(8px + var(--mx, 0px)); }
   #bobinaAuth a, #bobinaAuth button{
     background:linear-gradient(180deg,#ff5b8d,#c42a5c); color:#fff; border:0; border-radius:999px;
-    padding:10px 16px; cursor:pointer; text-decoration:none; font-weight:700; box-shadow:0 2px 10px rgba(0,0,0,.4); }
-  #bobinaAuth button.ghost{ background:rgba(20,10,28,0.85); border:1px solid #6a3a55; color:#e8cfe0; }
-  #bobinaAuth .who{ background:rgba(20,8,16,.88); border:1px solid #ff7ab5; border-radius:999px; padding:8px 14px;
-    display:flex; align-items:center; gap:8px; max-width:min(360px,90vw); box-shadow:0 0 18px rgba(255,90,140,.25); }
-  #bobinaAuth .who img{ width:26px; height:26px; border-radius:50%; object-fit:cover; }
-  #bobinaAuth .who a{ background:none; box-shadow:none; padding:0; color:#ffd0e4; }
+    padding:8px 14px; cursor:pointer; text-decoration:none; font-weight:700; box-shadow:0 2px 10px rgba(0,0,0,.4);
+    max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  #bobinaAuth button.ghost{ background:rgba(20,10,28,0.85); border:1px solid #6a3a55; color:#e8cfe0; flex:0 0 auto; padding:8px 12px; }
+  #bobinaAuth .who{ background:rgba(20,8,16,.88); border:1px solid #ff7ab5; border-radius:999px; padding:6px 12px;
+    display:flex; align-items:center; gap:8px; min-width:0; max-width:100%; overflow:hidden; box-shadow:0 0 18px rgba(255,90,140,.25); }
+  #bobinaAuth .who img{ width:22px; height:22px; border-radius:50%; object-fit:cover; flex:0 0 auto; }
+  #bobinaAuth .who a{ background:none; box-shadow:none; padding:0; color:#ffd0e4; min-width:0; }
+  /* Now playing — title top-left. Settings uses .np-row inside the card. */
+  #nowplay{ position:fixed; top:calc(10px + var(--my, 0px)); left:calc(12px + var(--mx, 0px));
+    z-index:17; display:none; align-items:center; gap:6px; box-sizing:border-box;
+    width:min(340px, calc(var(--cw, 960px) * 0.38)); max-width:min(340px, calc(var(--cw, 960px) * 0.38));
+    padding:3px 8px 3px 3px; background:rgba(20,10,28,0.82); border:1px solid rgba(255,120,190,0.45);
+    border-radius:999px; box-shadow:0 2px 10px rgba(0,0,0,.35); pointer-events:auto; }
+  body.on-title #nowplay{ display:flex; }
+  body.touch.on-title #nowplay{ top:calc(8px + var(--my, 0px)); left:calc(8px + var(--mx, 0px)); }
+  #nowplay button, .np-row button{
+    flex:0 0 auto; width:32px; height:28px; border:0; border-radius:8px; cursor:pointer;
+    background:linear-gradient(180deg,#ff5b8d,#c42a5c); color:#fff; font-weight:900; font-size:12px;
+    font-family:inherit; -webkit-tap-highlight-color:transparent; touch-action:manipulation; }
+  #nowplay button:active, .np-row button:active{ filter:brightness(1.08); }
+  #nowplay .np-title, .np-row .np-title{
+    flex:1 1 auto; min-width:0; color:#ffd6ea; font-size:12px; font-weight:700;
+    white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .np-row{ display:flex; align-items:center; gap:8px; margin-top:8px; min-width:0; }
   #display{ position:fixed; inset:0; z-index:48; display:none; align-items:center; justify-content:center; padding:14px;
     background:radial-gradient(700px 520px at 50% 40%,rgba(20,28,48,0.94),rgba(6,4,12,0.97)); -webkit-backdrop-filter:blur(4px); backdrop-filter:blur(4px); }
   #display.on{ display:flex; }
@@ -371,6 +389,11 @@
 <body>
 
 <div id="bobinaAuth" aria-live="polite"></div>
+<div id="nowplay" aria-label="Now playing">
+  <button type="button" id="np-prev" aria-label="Previous track">◀</button>
+  <span class="np-title" id="np-title">Bobina's lofi</span>
+  <button type="button" id="np-next" aria-label="Next track">▶</button>
+</div>
 <div id="rotate"><div class="ic">📱</div>Rotate to landscape<small>Bobina slays Mumus best in landscape mode</small></div>
 <div id="wrap"><canvas id="c" width="960" height="540"></canvas></div>
 <div id="fsbtn" title="Fullscreen (F)">⛶</div>
@@ -513,6 +536,11 @@
     <label>🎵 Music Volume <span id="set-music-v">100%</span></label>
     <input id="set-music" type="range" min="0" max="100" step="1">
     <div class="set-hint">Bobina's lofi playlist.</div>
+    <div class="np-row" aria-label="Now playing">
+      <button type="button" id="set-np-prev" aria-label="Previous track">◀</button>
+      <span class="np-title" id="set-np-title">Bobina's lofi</span>
+      <button type="button" id="set-np-next" aria-label="Next track">▶</button>
+    </div>
   </div>
   <div class="set-row">
     <label>🔊 Sound FX <span id="set-sfx-v">90%</span></label>
@@ -834,7 +862,14 @@ let AC=null, masterGain=null;
 let sfxVol=0.9, musicVol=1.0, speedrun=false, autoFire=false;   // default OFF — hold Z / click (desktop) or toggle FIRE on touch
 try{ let a=parseFloat(localStorage.getItem('bobina_sfxvol')); if(!isNaN(a)) sfxVol=a; let m=parseFloat(localStorage.getItem('bobina_musicvol')); if(!isNaN(m)) musicVol=m; speedrun=localStorage.getItem('bobina_speedrun')==='1'; if(localStorage.getItem('bobina_autofire')==='1') autoFire=true; }catch(e){}
 function applySfxVol(){ if(masterGain){ try{ masterGain.gain.value=sfxVol; }catch(e){} } }
-function applyMusicVol(){ if(ytReady&&ytPlayer){ try{ ytPlayer.setVolume(Math.round(musicVol*100)); }catch(e){} } }
+function applyMusicVol(){
+  if(!(ytReady&&ytPlayer)) return;
+  try{
+    // Stay muted until the shuffled track is the one playing, so track 0 never blips.
+    if(!ytLanded){ ytPlayer.mute(); ytPlayer.setVolume(0); }
+    else ytPlayer.setVolume(Math.round(musicVol*100));
+  }catch(e){}
+}
 function actx(){ if(!AC){ try{ AC=new(window.AudioContext||window.webkitAudioContext)(); }catch(e){} } return AC; }
 function initMaster(){ const ac=actx(); if(ac&&!masterGain){ masterGain=ac.createGain(); masterGain.gain.value=sfxVol; masterGain.connect(ac.destination); } }
 function sfx(type, vmul){
@@ -875,7 +910,7 @@ function sfx(type, vmul){
 // Music = shuffled YouTube playlist. The old lofi radio stream ended, playVideo() on
 // that ENDED state was a no-op, and the tab dropped its audio icon. Hidden IFrame.
 // Autoplays at the saved volume once the user taps the sound-gate.
-let lofiOn=false, ytPlayer=null, ytReady=false, ytWant=false, ytShuffled=false, ytErrSkips=0, ytKickUntil=0;
+let lofiOn=false, ytPlayer=null, ytReady=false, ytWant=false, ytShuffled=false, ytLanded=false, ytJumpTo=-1, ytStepFrom=-1, ytStepQueued=0, ytErrSkips=0, ytKickUntil=0;
 const YT_LIST='PLC6gDrhD6E1X_mZ8arMGO48Ta-cpsnuzR';
 function ytPost(func, args){
   try{
@@ -884,17 +919,28 @@ function ytPost(func, args){
     iframe.contentWindow.postMessage(JSON.stringify({event:'command',func:func,args:args||[],id:'ytmusic',channel:'widget'}),'*');
   }catch(e){}
 }
+function ytAudibleVol(){
+  var vol=ytLanded?Math.round(musicVol*100):0;
+  try{
+    if(ytPlayer){
+      ytPlayer.setVolume(vol);
+      if(ytLanded) ytPlayer.unMute(); else ytPlayer.mute();
+    }
+  }catch(e){}
+  ytPost('setVolume',[vol]); ytPost(ytLanded?'unMute':'mute');
+}
 function ytKick(){
   if(!ytWant) return;
-  var vol=Math.round(musicVol*100);
-  try{ if(ytPlayer){ ytPlayer.setVolume(vol); ytPlayer.unMute(); ytPlayer.playVideo(); } }catch(e){}
-  ytPost('setVolume',[vol]); ytPost('unMute'); ytPost('playVideo');
+  ytAudibleVol();
+  try{ if(ytPlayer) ytPlayer.playVideo(); }catch(e){}
+  ytPost('playVideo');
 }
 function ytShuffle(){
-  if(ytShuffled) return;
+  if(ytShuffled) return false;
   ytShuffled=true;
   // Only after PLAYING — getPlaylist/playVideoAt at CUED wedges the widget.
-  // setShuffle leaves the current index, so jump into the shuffled list.
+  // setShuffle leaves the current index, so jump. Stay muted until that index plays.
+  ytAudibleVol();
   var ytShuffleJump=-1, listed=false;
   try{
     if(ytPlayer){
@@ -912,12 +958,55 @@ function ytShuffle(){
   }catch(e){}
   ytPost('setLoop',[true]); ytPost('setShuffle',[true]);
   if(ytShuffleJump>=0){
+    ytJumpTo=ytShuffleJump;
     try{ if(ytPlayer) ytPlayer.playVideoAt(ytShuffleJump); }catch(e2){}
     ytPost('playVideoAt',[ytShuffleJump]);
-  }else if(!listed){
+    return true;
+  }
+  if(!listed){
+    ytJumpTo=-2;
     try{ if(ytPlayer) ytPlayer.nextVideo(); }catch(e3){}
     ytPost('nextVideo');
+    return true;
   }
+  return false;
+}
+function ytDoStep(dir){
+  // A skip before the player is ready is queued so the first PLAYING does not unmute track 0.
+  if(!ytPlayer){
+    lofiOn=true;
+    ytStepQueued=dir;
+    musicPlay();
+    return;
+  }
+  ytStepQueued=0;
+  ytKickUntil=0;
+  var cur=-1, n=0;
+  try{ cur=ytPlayer.getPlaylistIndex()||0; }catch(e){}
+  try{ var list=(ytPlayer.getPlaylist&&ytPlayer.getPlaylist())||[]; n=list.length; }catch(e2){}
+  ytShuffled=true;
+  if(n<=1) ytJumpTo=-1;
+  else { ytJumpTo=-3; ytStepFrom=cur; }
+  try{ if(dir<0) ytPlayer.previousVideo(); else ytPlayer.nextVideo(); }catch(e3){}
+  ytPost(dir<0?'previousVideo':'nextVideo');
+}
+function ytNowTitle(){
+  try{
+    if(!ytPlayer||!ytPlayer.getVideoData) return '';
+    var d=ytPlayer.getVideoData()||{};
+    var t=String(d.title||'').replace(/^\s+|\s+$/g,'');
+    if(!t||t==='unknown'||t==='undefined') return '';
+    return t;
+  }catch(e){ return ''; }
+}
+function paintNowPlay(){
+  var t=ytNowTitle();
+  if(!t) t=(lofiOn&&ytWant)?"Bobina's lofi…":"Bobina's lofi";
+  ['np-title','set-np-title'].forEach(function(id){
+    var n=document.getElementById(id);
+    if(!n||n.textContent===t) return;
+    n.textContent=t; n.title=t;
+  });
 }
 window.onYouTubeIframeAPIReady=function(){
   try{
@@ -926,7 +1015,29 @@ window.onYouTubeIframeAPIReady=function(){
       events:{
         onReady:()=>{ ytReady=true; ytKick(); },
         onStateChange:(e)=>{
-          if(e.data===YT.PlayerState.PLAYING){ ytErrSkips=0; ytKickUntil=0; ytShuffle(); }
+          if(e.data===YT.PlayerState.PLAYING){
+            if(ytStepQueued){ var q=ytStepQueued; ytStepQueued=0; ytDoStep(q); return; }
+            if(!ytLanded){
+              if(!ytShuffled){
+                var jumping=ytShuffle();
+                ytKickUntil=0;
+                if(jumping) return;
+              }else if(ytJumpTo>=0){
+                var idx=-1; try{ idx=ytPlayer.getPlaylistIndex(); }catch(e1){}
+                if(idx>=0 && idx!==ytJumpTo) return;
+                ytJumpTo=-1;
+              }else if(ytJumpTo===-2){
+                ytJumpTo=-1;
+              }else if(ytJumpTo===-3){
+                var idx3=-1; try{ idx3=ytPlayer.getPlaylistIndex(); }catch(e3){}
+                if(idx3>=0 && idx3===ytStepFrom) return;
+                ytJumpTo=-1;
+              }
+              ytLanded=true;
+            }
+            ytErrSkips=0; ytKickUntil=0; ytAudibleVol();
+            paintNowPlay();
+          }
           if(e.data===YT.PlayerState.CUED && ytWant) ytKick();
           if(e.data===YT.PlayerState.ENDED && ytWant){ try{ ytPlayer.nextVideo(); }catch(e2){} ytPost('nextVideo'); }
         },
@@ -935,6 +1046,12 @@ window.onYouTubeIframeAPIReady=function(){
   }catch(e){}
 };
 function musicPlay(){ ytWant=true; ytKickUntil=Date.now()+12000; ytKick(); }
+setInterval(paintNowPlay, 1000);
+(function(){
+  var npPrev=document.getElementById('np-prev'), npNext=document.getElementById('np-next');
+  if(npPrev) npPrev.addEventListener('click', function(){ lofiOn=true; ytDoStep(-1); });
+  if(npNext) npNext.addEventListener('click', function(){ lofiOn=true; ytDoStep(1); });
+})();
 function musicPause(){ ytWant=false; ytKickUntil=0; try{ if(ytPlayer) ytPlayer.pauseVideo(); }catch(e){} ytPost('pauseVideo'); }
 setInterval(function(){ if(ytWant && Date.now()<ytKickUntil) ytKick(); }, 1000);
 // Sound-enable verification gate — the tap is the user gesture browsers require to autoplay audio
@@ -1245,6 +1362,9 @@ function anyModalOpen(){ const kb=document.getElementById('keybinds'); const dis
   if(s) s.addEventListener('input',()=>{ MOUSE.speed=parseInt(s.value)/100; document.getElementById('set-speed-v').textContent=MOUSE.speed.toFixed(2)+'×'; try{localStorage.setItem('bobina_mspeed',String(MOUSE.speed));}catch(e){} });
   const mu=document.getElementById('set-music'), sx=document.getElementById('set-sfx'), sr=document.getElementById('set-speedrun');
   if(mu) mu.addEventListener('input',()=>{ musicVol=parseInt(mu.value)/100; document.getElementById('set-music-v').textContent=mu.value+'%'; applyMusicVol(); try{localStorage.setItem('bobina_musicvol',String(musicVol));}catch(e){} });
+  var setPrev=document.getElementById('set-np-prev'), setNext=document.getElementById('set-np-next');
+  if(setPrev) setPrev.addEventListener('click', function(){ lofiOn=true; ytDoStep(-1); });
+  if(setNext) setNext.addEventListener('click', function(){ lofiOn=true; ytDoStep(1); });
   if(sx) sx.addEventListener('input',()=>{ sfxVol=parseInt(sx.value)/100; document.getElementById('set-sfx-v').textContent=sx.value+'%'; applySfxVol(); try{localStorage.setItem('bobina_sfxvol',String(sfxVol));}catch(e){} });
   if(sx) sx.addEventListener('change',()=>{ try{ initMaster(); applySfxVol(); sfx('item'); }catch(e){} });   // preview beep at the new level
   if(sr) sr.addEventListener('click',()=>{ speedrun=!speedrun; sr.classList.toggle('on',speedrun); document.getElementById('set-speedrun-v').textContent=speedrun?'ON':'OFF'; try{localStorage.setItem('bobina_speedrun',speedrun?'1':'0');}catch(e){} try{ sfx('item'); }catch(e){} });
@@ -5421,7 +5541,7 @@ function fit(){ const vv=window.visualViewport; const vw=vv?vv.width:window.inne
   if(wantP!==portrait || cv.width!==(wantP?540:960)){ applyLayout(wantP, vw, vh); }
   const s=Math.min(vw/W, vh/H)*(typeof displayScale==="number"?displayScale:1); const cwv=Math.round(W*s), chv=Math.round(H*s);
   cv.style.width=cwv+'px'; cv.style.height=chv+'px';
-  const r=document.documentElement.style; r.setProperty('--mx', Math.max(0,(vw-cwv)/2)+'px'); r.setProperty('--my', Math.max(0,(vh-chv)/2)+'px');
+  const r=document.documentElement.style; r.setProperty('--mx', Math.max(0,(vw-cwv)/2)+'px'); r.setProperty('--my', Math.max(0,(vh-chv)/2)+'px'); r.setProperty('--cw', cwv+'px'); r.setProperty('--ch', chv+'px');
   document.body.classList.toggle('portrait', portrait); }
 addEventListener('resize',fit); addEventListener('orientationchange',()=>setTimeout(fit,120));
 if(window.visualViewport){ window.visualViewport.addEventListener('resize',fit); window.visualViewport.addEventListener('scroll',fit); }
