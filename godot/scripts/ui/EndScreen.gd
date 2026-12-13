@@ -55,15 +55,12 @@ func _on_ended(won: bool) -> void:
 	_won = won
 	P2Meta.end_won = won
 	P2Meta.name_entry_open = false
-	# HTML showNameEntry flow
+	# HTML showNameEntry — signed-in runs post themselves. Guests sign in to publish.
+	handle_edit.visible = false
 	if ApiClient.authenticated:
-		P2Meta.submit_score(str(ApiClient.me.get("xUsername", ProgressStore.progress.get("handle", ""))))
-		handle_edit.visible = false
+		P2Meta.submit_score("")
 	else:
 		P2Meta.name_entry_open = true
-		handle_edit.visible = true
-		handle_edit.text = str(ProgressStore.progress.get("handle", ""))
-		handle_edit.grab_focus()
 	queue_redraw()
 
 func _process(_d: float) -> void:
@@ -296,13 +293,13 @@ func _style_handle_edit() -> void:
 	handle_edit.add_theme_stylebox_override("read_only", sb)
 
 func _draw_name_entry_chrome() -> void:
-	## HTML #nameEntry — full dim, title, score line, credit line, input, Save + Skip.
+	## HTML #nameEntry — guests sign in to publish. No typed handle.
 	var W = Config.W
 	var H = Config.H
 	ctx.fill_style("rgba(6,4,10,0.6)")
 	ctx.fill_rect(0, 0, W, H)
 	var card_w := 360.0
-	var card_h := 214.0
+	var card_h := 210.0
 	var card_x: float = float(W) * 0.5 - card_w * 0.5
 	var card_y: float = float(H) * 0.5 - card_h * 0.5
 	ctx.save()
@@ -321,7 +318,7 @@ func _draw_name_entry_chrome() -> void:
 	ctx.text_align("center")
 	ctx.fill_style("#ffd27a")
 	ctx.font("900 15px Trebuchet MS")
-	ctx.fill_text("SUBMIT TO GLOBAL LEADERBOARD", W * 0.5, card_y + 34)
+	ctx.fill_text("SUBMIT TO GLOBAL LEADERBOARD", W * 0.5, card_y + 32)
 	var mode := ""
 	if GameState and (int(GameState.difficulty) > 0 or int(GameState.ng_plus) > 0):
 		mode = " · " + GameState.mode_tag()
@@ -337,45 +334,32 @@ func _draw_name_entry_chrome() -> void:
 	], W * 0.5, card_y + 56)
 	ctx.fill_style("#c8b0d0")
 	ctx.font("12px monospace")
-	ctx.fill_text("Save your X handle for credit — or", W * 0.5, card_y + 76)
-	var link := "Sign in with Bobina"
-	var tail := " to sync forever"
-	var lw := float(ctx.measure_text(link).get("width", 0.0))
-	var tw := float(ctx.measure_text(tail).get("width", 0.0))
-	var x0: float = float(W) * 0.5 - (lw + tw) * 0.5
-	var ly := card_y + 94
-	ctx.text_align("left")
-	ctx.fill_style("#ff9ecb")
-	ctx.fill_text(link, x0, ly)
-	ctx.fill_style("#c8b0d0")
-	ctx.fill_text(tail, x0 + lw, ly)
-	signin_rect = {"x": x0, "y": ly - 14.0, "w": lw, "h": 18.0}
-	ctx.text_align("center")
-	var input_w := card_w - 48.0
-	var input_y := card_y + 108.0
-	handle_edit.position = Vector2(card_x + 24.0, input_y)
-	handle_edit.size = Vector2(input_w, 36)
-	handle_edit.visible = true
-	var btn_y := card_y + 158.0
-	var btn_h := 36.0
-	var btn_w := (input_w - 10.0) * 0.5
-	var save_x := card_x + 24.0
-	var skip_x := save_x + btn_w + 10.0
-	save_btn_rect = {"x": save_x, "y": btn_y, "w": btn_w, "h": btn_h}
-	skip_btn_rect = {"x": skip_x, "y": btn_y, "w": btn_w, "h": btn_h}
+	ctx.fill_text("Sign in to publish this run.", W * 0.5, card_y + 78)
+	ctx.fill_text("Your name comes from your Bobina profile.", W * 0.5, card_y + 96)
+	if handle_edit:
+		handle_edit.visible = false
+	var btn_w := card_w - 48.0
+	var btn_x := card_x + 24.0
+	var sign_y := card_y + 114.0
+	var sign_h := 36.0
+	var skip_y := card_y + 158.0
+	var skip_h := 32.0
+	save_btn_rect = {"x": btn_x, "y": sign_y, "w": btn_w, "h": sign_h}
+	signin_rect = {"x": btn_x, "y": sign_y, "w": btn_w, "h": sign_h}
+	skip_btn_rect = {"x": btn_x, "y": skip_y, "w": btn_w, "h": skip_h}
 	ctx.fill_style("#ff4d8d")
 	ctx.begin_path()
-	ctx.round_rect(save_x, btn_y, btn_w, btn_h, 8)
+	ctx.round_rect(btn_x, sign_y, btn_w, sign_h, 8)
 	ctx.fill()
 	ctx.fill_style("#332440")
 	ctx.begin_path()
-	ctx.round_rect(skip_x, btn_y, btn_w, btn_h, 8)
+	ctx.round_rect(btn_x, skip_y, btn_w, skip_h, 8)
 	ctx.fill()
 	ctx.font("bold 14px Trebuchet MS")
 	ctx.fill_style("#ffffff")
-	ctx.fill_text("Save to Leaderboard", save_x + btn_w * 0.5, btn_y + 23)
+	ctx.fill_text("Sign in with Bobina", btn_x + btn_w * 0.5, sign_y + 23)
 	ctx.fill_style("#c8b0c4")
-	ctx.fill_text("Skip", skip_x + btn_w * 0.5, btn_y + 23)
+	ctx.fill_text("Skip", btn_x + btn_w * 0.5, skip_y + 21)
 	ctx.text_align("left")
 
 func _draw_share_btn(cx: float, y: float, won: bool) -> void:
@@ -444,8 +428,8 @@ func _gui_input(event: InputEvent) -> void:
 		return
 	if event is InputEventKey and event.pressed and not event.echo:
 		if event.is_action_pressed("shoot") or event.keycode == KEY_ENTER:
-			if P2Meta.name_entry_open and handle_edit.visible:
-				_do_save(handle_edit.text)
+			if P2Meta.name_entry_open:
+				_publish()
 			else:
 				_retry()
 			accept_event()
@@ -464,17 +448,12 @@ func _gui_input(event: InputEvent) -> void:
 			_menu()
 			accept_event()
 			return
-		if MenuHelpers.in_btn(p, save_btn_rect):
-			_do_save(handle_edit.text)
+		if P2Meta.name_entry_open and (MenuHelpers.in_btn(p, save_btn_rect) or MenuHelpers.in_btn(p, signin_rect)):
+			_publish()
 			accept_event()
 			return
 		if P2Meta.name_entry_open and MenuHelpers.in_btn(p, skip_btn_rect):
 			_skip_name()
-			accept_event()
-			return
-		if P2Meta.name_entry_open and MenuHelpers.in_btn(p, signin_rect):
-			if ApiClient:
-				ApiClient.open_login()
 			accept_event()
 			return
 		if MenuHelpers.in_btn(p, retry_btn) or true:
@@ -483,11 +462,13 @@ func _gui_input(event: InputEvent) -> void:
 				_retry()
 			accept_event()
 
-func _do_save(handle: String) -> void:
-	P2Meta.do_save_score(handle)
+func _publish() -> void:
 	handle_edit.visible = false
-	P2Meta.name_entry_open = false
+	P2Meta.publish_via_signin()
 	queue_redraw()
+
+func _do_save(_handle: String = "") -> void:
+	_publish()
 
 func _skip_name() -> void:
 	## HTML #ne-skip — hide the prompt and stay on the result.
@@ -508,7 +489,7 @@ func _menu() -> void:
 
 # Legacy scene buttons
 func _on_save() -> void:
-	_do_save(handle_edit.text if handle_edit else "")
+	_publish()
 func _on_again() -> void:
 	_retry()
 func _on_menu() -> void:

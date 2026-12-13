@@ -176,8 +176,7 @@
   .ne-card{ background:linear-gradient(160deg,#2a1830,#3a1030); border:2px solid #ff5b8d; border-radius:14px; padding:20px 24px; width:min(360px,86vw); text-align:center; box-shadow:0 0 44px rgba(255,60,120,0.45); }
   #ne-title{ color:#ffd27a; font-weight:900; font-size:15px; letter-spacing:1px; }
   #ne-score{ color:#ff9ecb; font-size:13px; margin:6px 0 14px; font-family:monospace; line-height:1.5; }
-  #ne-input{ width:100%; padding:10px 12px; border-radius:8px; border:1px solid #ff8ac0; background:#160c1a; color:#fff; font-size:16px; text-align:center; outline:none; }
-  .ne-row{ display:flex; gap:10px; margin-top:14px; }
+  .ne-row{ display:flex; flex-direction:column; gap:10px; margin-top:14px; }
   .ne-row button{ flex:1; padding:10px; border-radius:8px; border:none; font-weight:bold; font-size:14px; cursor:pointer; }
   #ne-save{ background:#ff4d8d; color:#fff; } #ne-skip{ background:#332440; color:#c8b0c4; }
   /* rotate-to-landscape prompt for portrait phones */
@@ -427,8 +426,7 @@
 <div id="nameEntry"><div class="ne-card">
   <div id="ne-title">SUBMIT TO GLOBAL LEADERBOARD</div>
   <div id="ne-score"></div>
-  <input id="ne-input" maxlength="15" placeholder="@ your X handle (for credit)" autocomplete="off" spellcheck="false">
-  <div class="ne-row"><button id="ne-save">Save to Leaderboard</button><button id="ne-skip">Skip</button></div>
+  <div class="ne-row"><button id="ne-save">Sign in with Bobina</button><button id="ne-skip">Skip</button></div>
 </div></div>
 <div id="pausescreen"><div class="ps-card">
   <div class="ps-title">⏸ PAUSED</div>
@@ -4693,37 +4691,77 @@ function lbSetPage(n){ const pc=lbPageCount(); lbPage=Math.max(0,Math.min(pc-1,n
 let bobinaMe=null; // {authenticated, bcId, username, ...} from /api/me
 window.__setBobinaMe=function(me){ bobinaMe=(me&&me.authenticated)?me:null; };
 function fetchLB(){ lbPage=0; lbState='loading'; fetch('api/scores',{credentials:'same-origin'}).then(r=>r.json()).then(d=>{ lbCache=Array.isArray(d)?d:[]; lbState='ok'; }).catch(()=>{ lbState='error'; }); }
-function submitScore(handle){
-  handle=(handle||'').trim().replace(/[<>@\s]/g,'').slice(0,15);
-  try{ if(handle) localStorage.setItem('bobina_handle',handle); }catch(e){}
-  const _me = window.bobinaMe || bobinaMe; const linked = !!( _me && _me.authenticated);
-  lastSubmit={ handle: linked ? (_me.xUsername||handle||'') : handle, score:sessionScore, kills:totalKills, bcId: linked ? _me.bcId : null, bobinaUsername: linked ? _me.username : null };
-  const payload={ handle, score:sessionScore, kills:totalKills, rank:rankLetter(), mode:modeTag(), won:endWon?1:0, outfit:selectedOutfit };
+function submitScore(){
+  const _me = window.bobinaMe || bobinaMe;
+  if(!_me || !_me.authenticated) return;
+  lastSubmit={ handle: _me.xUsername||'', score:sessionScore, kills:totalKills, bcId: _me.bcId, bobinaUsername: _me.username || null };
+  const payload={ score:sessionScore, kills:totalKills, rank:rankLetter(), mode:modeTag(), won:endWon?1:0, outfit:selectedOutfit };
   lbState='loading';
   fetch('api/scores',{ method:'POST', credentials:'same-origin', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload) })
-    .then(r=>r.json()).then(d=>{ if(d&&Array.isArray(d.scores)) lbCache=d.scores; lbState='ok'; })
+    .then(r=>r.json()).then(d=>{
+      if(d&&Array.isArray(d.scores)) lbCache=d.scores;
+      lbState='ok';
+      if(d&&d.ok&&d.updated!==false) justSavedScore=true;
+    })
     .catch(()=>{ lbState='error'; });
 }
-const NE=document.getElementById('nameEntry'), NEinput=document.getElementById('ne-input');
+function stashPendingScore(){
+  try{
+    localStorage.setItem('bobina_pending_score', JSON.stringify({
+      score:sessionScore, kills:totalKills, rank:rankLetter(), mode:modeTag(),
+      won:endWon?1:0, outfit:selectedOutfit
+    }));
+  }catch(e){}
+}
+function goSignInToPublish(){
+  stashPendingScore();
+  hideNameEntry();
+  var href='/auth/bobina';
+  try{ if(typeof window.__bobinaLoginHref==='function') href=window.__bobinaLoginHref(); }catch(e){}
+  location.href=href;
+}
+window.flushPendingScore=function(){
+  if(window.__pendingScorePosting) return;
+  const me=window.bobinaMe||(typeof bobinaMe!=='undefined'?bobinaMe:null);
+  if(!me||!me.authenticated) return;
+  let raw=null;
+  try{ raw=localStorage.getItem('bobina_pending_score'); }catch(e){ return; }
+  if(!raw) return;
+  let payload=null;
+  try{ payload=JSON.parse(raw); }catch(e){
+    try{ localStorage.removeItem('bobina_pending_score'); }catch(e2){}
+    return;
+  }
+  if(!payload||!isFinite(Number(payload.score))){
+    try{ localStorage.removeItem('bobina_pending_score'); }catch(e){}
+    return;
+  }
+  window.__pendingScorePosting=true;
+  fetch('api/scores',{ method:'POST', credentials:'same-origin', headers:{'Content-Type':'application/json'}, body:JSON.stringify({
+    score:Number(payload.score), kills:Number(payload.kills)||0, rank:payload.rank, mode:payload.mode,
+    won:payload.won?1:0, outfit:payload.outfit||'og'
+  })}).then(function(r){ return r.json().then(function(d){ return {status:r.status, d:d}; }); }).then(function(res){
+    window.__pendingScorePosting=false;
+    if(res.status===401||res.status===429||res.status>=500) return;
+    try{ localStorage.removeItem('bobina_pending_score'); }catch(e){}
+    if(res.d&&Array.isArray(res.d.scores)){ lbCache=res.d.scores; lbState='ok'; }
+  }).catch(function(){ window.__pendingScorePosting=false; });
+};
+const NE=document.getElementById('nameEntry');
 function showNameEntry(){
-  // Linked Bobina players skip the X prompt — progress saves under bc_id
   const _me2 = window.bobinaMe || bobinaMe;
   if(_me2 && _me2.authenticated){
-    submitScore(_me2.xUsername || localStorage.getItem('bobina_handle') || '');
-    justSavedScore=true;
+    submitScore();
     state = endWon ? 'win' : 'gameover';
     return;
   }
   nameEntryOpen=true; NE.classList.add('on');
-  document.getElementById('ne-score').innerHTML = (endWon?'BOBO SAVED! ':'')+'Score '+fmtScore(sessionScore)+' · '+totalKills+' Mumus · Rank '+rankLetter()+((difficulty>0||ngPlus>0)?(' · '+modeTag()):'')+'<br><span style="font-size:12px;color:#c8b0d0">Save your <b>X handle</b> for credit — or <a href="/auth/bobina" style="color:#ff9ecb">Sign in with Bobina</a> to sync forever</span>';
-  try{ NEinput.value=localStorage.getItem('bobina_handle')||''; }catch(e){ NEinput.value=''; }
-  setTimeout(()=>{ try{ NEinput.focus(); NEinput.select(); }catch(e){} },30);
+  document.getElementById('ne-score').innerHTML = (endWon?'BOBO SAVED! ':'')+'Score '+fmtScore(sessionScore)+' · '+totalKills+' Mumus · Rank '+rankLetter()+((difficulty>0||ngPlus>0)?(' · '+modeTag()):'')+'<br><span style="font-size:12px;color:#c8b0d0">Sign in to publish this run. Your name comes from your Bobina profile.</span>';
 }
 function hideNameEntry(){ nameEntryOpen=false; NE.classList.remove('on'); for(const k in keys) keys[k]=false; }
-function doSaveScore(){ submitScore(NEinput.value); hideNameEntry(); justSavedScore=true; state = endWon ? 'win' : 'gameover'; }  // return to the result screen so they can still share
-document.getElementById('ne-save').onclick=doSaveScore;
+document.getElementById('ne-save').onclick=goSignInToPublish;
 document.getElementById('ne-skip').onclick=()=>{ hideNameEntry(); };
-NEinput.addEventListener('keydown',e=>{ e.stopPropagation(); if(e.key==='Enter'){ doSaveScore(); } });
+addEventListener('keydown',e=>{ if(!nameEntryOpen) return; if(e.key==='Enter'){ e.preventDefault(); e.stopPropagation(); goSignInToPublish(); } });
 
 function drawShareBtn(cx,y,won){ const w=272,h=34,x=cx-w/2; shareBtn={x,y,w,h,won};
   if(justSavedScore){ ctx.fillStyle='#7ed957'; ctx.font='bold 12px monospace'; ctx.textAlign='center'; ctx.fillText('✓ Saved to the global leaderboard — flex it below!', cx, y-9); ctx.textAlign='left'; }
@@ -5489,6 +5527,7 @@ addEventListener('keydown', e=>{ if((e.key==='f'||e.key==='F') && !nameEntryOpen
     try{ h=(localStorage.getItem('bobina_handle')||'').replace(/[^A-Za-z0-9_]/g,''); }catch(e){}
     return h ? ('/auth/bobina?claim_handle='+encodeURIComponent(h)) : '/auth/bobina';
   }
+  window.__bobinaLoginHref = loginHref;
 
   function applyMe(me){
     window.bobinaMe = (me && me.authenticated) ? me : null;
@@ -5499,6 +5538,9 @@ addEventListener('keydown', e=>{ if((e.key==='f'||e.key==='F') && !nameEntryOpen
 
   function paint(me){
     applyMe(me);
+    if(me && me.authenticated && typeof window.flushPendingScore==='function'){
+      try{ window.flushPendingScore(); }catch(e){}
+    }
     if(!me || !me.authenticated){
       el.innerHTML = '<a href="'+loginHref()+'">Sign in with Bobina</a>';
       return;

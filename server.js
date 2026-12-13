@@ -70,7 +70,7 @@ const OUTFIT_KEYS = [
 /**
  * Leaderboard rows:
  *  - linked (bc_id): display Bobina username via mini helper; profile → bobina.moe
- *  - anonymous: display X handle; profile → x.com
+ *  - older anonymous rows stay readable; new posts require a Bobina session
  */
 async function topScores(limit) {
   const n = Math.max(1, Math.min(200, Number(limit) || 100));
@@ -238,10 +238,12 @@ app.post('/api/scores', async (req, res) => {
     }
 
     const player = await sessionPlayer(pool, req);
+    // Guests can finish a run. Only a Bobina session can insert a row.
+    if (!player || !player.bc_id) {
+      return res.status(401).json({ ok: false, error: 'sign in required' });
+    }
 
-    let { handle, score, kills, rank, mode, won, outfit } = req.body || {};
-    // Anonymous players: X handle is the attribution key we persist
-    handle = clean(handle, 16).replace(/^@+/, '').replace(/[^A-Za-z0-9_]/g, '');
+    let { score, kills, rank, mode, won, outfit } = req.body || {};
     const verdict = assessScore({
       score,
       kills,
@@ -270,89 +272,42 @@ app.post('/api/scores', async (req, res) => {
       'test', 'testuser', 'tester', 'testing', 'admin', 'anon', 'anonymous',
       'null', 'undefined',
     ];
-    if (handle && BLOCKED.includes(handle.toLowerCase())) {
+
+    // Linked Bobina account — canonical key is bc_id. The typed handle is ignored.
+    const bcId = player.bc_id;
+    const mini = await fetchMini(bcId);
+    const bobinaUsername = mini?.username || player.cached_username || null;
+    const avatar = mini?.image || player.cached_avatar || null;
+    const xId = player.cached_x_id || null;
+    const name = bobinaUsername ? '@' + bobinaUsername : 'Bobina player';
+    const handle = player.cached_x_username
+      ? clean(player.cached_x_username, 16).replace(/^@+/, '')
+      : '';
+    const blockedName = (handle || bobinaUsername || '').toLowerCase();
+    if (blockedName && BLOCKED.includes(blockedName)) {
       return res.json({ ok: true, updated: false, scores: await topScores(100) });
     }
+    // Claim any prior anonymous runs under this X / bobina name
+    await claimScoresForPlayer(pool, {
+      bcId,
+      bobinaUsername,
+      avatar,
+      xId,
+      xUsername: handle || player.cached_x_username,
+      claimHandle: handle || bobinaUsername,
+    });
 
-    let bcId = null;
-    let bobinaUsername = null;
-    let xId = null;
-    let avatar = null;
-    let name = handle ? '@' + handle : 'Anon';
-
-    if (player) {
-      // Linked Bobina account — canonical key is bc_id; display via mini helper
-      bcId = player.bc_id;
-      const mini = await fetchMini(bcId);
-      bobinaUsername = mini?.username || player.cached_username || null;
-      avatar = mini?.image || player.cached_avatar || null;
-      xId = player.cached_x_id || null;
-      name = bobinaUsername ? '@' + bobinaUsername : 'Bobina player';
-      // Keep X handle as secondary credit (from account or this run)
-      if (player.cached_x_username) {
-        handle = clean(player.cached_x_username, 16).replace(/^@+/, '');
-      }
-      // Claim any prior anonymous runs under this X / bobina name
-      await claimScoresForPlayer(pool, {
-        bcId,
-        bobinaUsername,
-        avatar,
-        xId,
-        xUsername: handle || player.cached_x_username,
-        claimHandle: handle || bobinaUsername,
-      });
-    } else {
-      // Anonymous: must save X handle for credit (empty handle → Anon, no dedup identity)
-      name = handle ? '@' + handle : 'Anon';
-      bobinaUsername = null;
-      bcId = null;
+    const rows = await dbQuery(
+      'SELECT MAX(score) AS best FROM bobina_scores WHERE bc_id = $1',
+      [bcId]
+    );
+    const best = rows[0] && rows[0].best != null ? Number(rows[0].best) : -1;
+    if (score <= best) {
+      return res.json({ ok: true, updated: false, scores: await topScores(100) });
     }
-
-    // Dedup identity
-    if (bcId) {
-      const rows = await dbQuery(
-        'SELECT MAX(score) AS best FROM bobina_scores WHERE bc_id = $1',
-        [bcId]
-      );
-      const best = rows[0] && rows[0].best != null ? Number(rows[0].best) : -1;
-      if (score <= best) {
-        return res.json({ ok: true, updated: false, scores: await topScores(100) });
-      }
-      await dbExec('DELETE FROM bobina_scores WHERE bc_id = $1', [bcId]);
-      // Also drop unlinked rows with same X handle so they don't double-list
-      if (handle) {
-        await dbExec(
-          `DELETE FROM bobina_scores WHERE bc_id IS NULL AND LOWER(handle) = LOWER($1)`,
-          [handle]
-        );
-      }
-    } else if (handle) {
-      const taken = await dbQuery(
-        `SELECT 1 FROM bobina_scores
-          WHERE bc_id IS NOT NULL AND (
-            LOWER(handle) = LOWER($1)
-            OR LOWER(bobina_username) = LOWER($1)
-            OR LOWER(REGEXP_REPLACE(COALESCE(name, ''), '^@+', '')) = LOWER($1)
-          )
-         UNION ALL
-         SELECT 1 FROM players
-          WHERE LOWER(cached_x_username) = LOWER($1)
-             OR LOWER(cached_username) = LOWER($1)
-         LIMIT 1`,
-        [handle]
-      );
-      if (taken.length) {
-        return res.status(400).json({ ok: false, error: 'handle taken' });
-      }
-      const rows = await dbQuery(
-        `SELECT MAX(score) AS best FROM bobina_scores
-         WHERE bc_id IS NULL AND LOWER(handle) = LOWER($1)`,
-        [handle]
-      );
-      const best = rows[0] && rows[0].best != null ? Number(rows[0].best) : -1;
-      if (score <= best) {
-        return res.json({ ok: true, updated: false, scores: await topScores(100) });
-      }
+    await dbExec('DELETE FROM bobina_scores WHERE bc_id = $1', [bcId]);
+    // Also drop unlinked rows with the same verified X handle so they don't double-list
+    if (handle) {
       await dbExec(
         `DELETE FROM bobina_scores WHERE bc_id IS NULL AND LOWER(handle) = LOWER($1)`,
         [handle]
@@ -599,7 +554,8 @@ if (useGodotDefault) {
       req.path.startsWith('/api') ||
       req.path.startsWith('/auth') ||
       req.path.startsWith('/share') ||
-      req.path.startsWith('/godot')
+      req.path.startsWith('/godot') ||
+      req.path.startsWith('/legacy')
     ) {
       return next();
     }
