@@ -175,7 +175,7 @@ app.get('/api/progress', async (req, res) => {
     });
   } catch (e) {
     console.error('GET /api/progress', e);
-    res.status(500).json({ ok: false, error: e.message });
+    res.status(500).json({ ok: false, error: 'server error' });
   }
 });
 
@@ -199,7 +199,7 @@ app.put('/api/progress', async (req, res) => {
     });
   } catch (e) {
     console.error('PUT /api/progress', e);
-    res.status(500).json({ ok: false, error: e.message });
+    res.status(500).json({ ok: false, error: 'server error' });
   }
 });
 
@@ -212,16 +212,30 @@ app.get('/api/scores', async (req, res) => {
   }
 });
 
-// simple per-IP throttle
-const lastPost = {};
+// simple per-IP throttle. nginx overwrites X-Real-IP with $remote_addr.
+// The raw X-Forwarded-For header keeps whatever the client sent in front,
+// so keying the throttle on it let a probe rotate a fake prefix.
+function clientIp(req) {
+  const raw = req.headers['x-real-ip'];
+  const ip = (Array.isArray(raw) ? raw[0] : raw || '').trim();
+  if (ip && /^[0-9a-fA-F:.]+$/.test(ip) && ip.length < 64) return ip;
+  return req.socket.remoteAddress || 'x';
+}
+
+const lastPost = new Map();
 app.post('/api/scores', async (req, res) => {
   try {
-    const ip = req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'x';
+    const ip = clientIp(req);
     const now = Date.now();
-    if (lastPost[ip] && now - lastPost[ip] < 2500) {
+    if (lastPost.has(ip) && now - lastPost.get(ip) < 2500) {
       return res.status(429).json({ ok: false, error: 'slow down' });
     }
-    lastPost[ip] = now;
+    lastPost.set(ip, now);
+    if (lastPost.size > 5000) {
+      for (const [k, t] of lastPost) {
+        if (now - t > 60_000) lastPost.delete(k);
+      }
+    }
 
     const player = await sessionPlayer(pool, req);
 
@@ -313,6 +327,23 @@ app.post('/api/scores', async (req, res) => {
         );
       }
     } else if (handle) {
+      const taken = await dbQuery(
+        `SELECT 1 FROM bobina_scores
+          WHERE bc_id IS NOT NULL AND (
+            LOWER(handle) = LOWER($1)
+            OR LOWER(bobina_username) = LOWER($1)
+            OR LOWER(REGEXP_REPLACE(COALESCE(name, ''), '^@+', '')) = LOWER($1)
+          )
+         UNION ALL
+         SELECT 1 FROM players
+          WHERE LOWER(cached_x_username) = LOWER($1)
+             OR LOWER(cached_username) = LOWER($1)
+         LIMIT 1`,
+        [handle]
+      );
+      if (taken.length) {
+        return res.status(400).json({ ok: false, error: 'handle taken' });
+      }
       const rows = await dbQuery(
         `SELECT MAX(score) AS best FROM bobina_scores
          WHERE bc_id IS NULL AND LOWER(handle) = LOWER($1)`,
@@ -352,7 +383,7 @@ app.post('/api/scores', async (req, res) => {
     res.json({ ok: true, updated: true, linked: !!bcId, scores: await topScores(100) });
   } catch (e) {
     console.error('POST /api/scores', e.message);
-    res.status(500).json({ ok: false, error: e.message });
+    res.status(500).json({ ok: false, error: 'server error' });
   }
 });
 
@@ -368,7 +399,7 @@ app.get('/api/bobina/mini/:bcId', async (req, res) => {
     res.set('Cache-Control', 'public, max-age=120');
     res.json(data);
   } catch (e) {
-    res.status(502).json({ error: e.message });
+    res.status(502).json({ error: 'profile lookup failed' });
   }
 });
 
