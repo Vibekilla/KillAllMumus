@@ -466,15 +466,18 @@ func _ci_rect(r: Rect2, col: Color, filled: bool = true, width: float = -1.0) ->
 			node.draw_rect(r, col, false, width)
 
 func _ci_xform(origin: Vector2, rot: float, scl: Vector2) -> void:
+	# Scale each basis axis, then rotate. draw_set_transform() calls
+	# Transform2D.scale_basis(), which scales in parent axes, so a rotated
+	# circle stays axis-aligned (stage-0 leaves, tilted ears).
+	var xf := Transform2D(rot, origin)
+	xf.x = xf.x * scl.x
+	xf.y = xf.y * scl.y
 	var rid := _rs_rid()
 	if rid.is_valid():
-		var xf := Transform2D(rot, origin)
-		xf.x *= scl.x
-		xf.y *= scl.y
 		RenderingServer.canvas_item_add_set_transform(rid, xf)
 		return
 	if node:
-		node.draw_set_transform(origin, rot, scl)
+		node.draw_set_transform_matrix(xf)
 
 func _ci_xform_reset() -> void:
 	var rid := _rs_rid()
