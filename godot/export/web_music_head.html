@@ -261,7 +261,7 @@
       if (!iframe || iframe.tagName !== "IFRAME") iframe = document.querySelector("iframe#ytmusic, #ytmusic iframe");
       if (iframe && iframe.src) src = iframe.src;
     } catch (e) {}
-    return { ready: ytReady, want: ytWant, vol: ytVol, booted: booted, list: YT_LIST, shuffled: ytShuffled, src: src };
+    return { ready: ytReady, want: ytWant, vol: ytVol, booted: booted, list: YT_LIST, shuffled: ytShuffled, landed: ytLanded, jump: ytJumpTo, src: src };
   };
 
   // API may already be present if script cached

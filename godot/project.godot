@@ -31,6 +31,7 @@ JoyPad="*res://scripts/input/JoyPad.gd"
 InputRouter="*res://scripts/input/InputRouter.gd"
 WebVisibilityPause="*res://scripts/platform/WebVisibilityPause.gd"
 WebBrowserInputGuard="*res://scripts/platform/WebBrowserInputGuard.gd"
+PlayProbe="*res://autoload/PlayProbe.gd"
 
 [display]
 

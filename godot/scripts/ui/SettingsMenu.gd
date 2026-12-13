@@ -31,6 +31,9 @@ func _apply_html_chrome() -> void:
 	var dim := get_node_or_null("Dim") as ColorRect
 	var panel := get_node_or_null("Panel") as PanelContainer
 	OverlayTheme.apply_settings_card(panel, dim)
+	# HTML #settings: a click on the dimmed page (not the card) closes.
+	if dim and not dim.gui_input.is_connected(_on_dim_gui):
+		dim.gui_input.connect(_on_dim_gui)
 	if panel:
 		var w := 440.0
 		var host: CenterContainer = get_node_or_null("CenterHost") as CenterContainer
@@ -429,6 +432,16 @@ func _confirm_reset() -> void:
 		CombatHelpers.flash("🗑 Inventory reset — starter kit restored", 120.0)
 	if AudioBus:
 		AudioBus.sfx("item")
+
+func _on_dim_gui(event: InputEvent) -> void:
+	## HTML: setEl click where target === setEl calls closeSettings().
+	if not visible:
+		return
+	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
+		_on_close()
+		var dim := get_node_or_null("Dim") as Control
+		if dim:
+			dim.accept_event()
 
 func _on_close() -> void:
 	if reset_confirm:
