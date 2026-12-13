@@ -318,22 +318,18 @@ func _draw() -> void:
 	if _bullet_pool == null:
 		_bind_pool()
 	if _bullet_pool and _bullet_pool.has_method("iter_active"):
-		var pshots: Array = []
-		var ebullets: Array = []
-		for b in _bullet_pool.iter_active():
-			if not is_instance_valid(b) or not b.active:
-				continue
-			var br2 := float(b.radius) if b.get("radius") != null else 4.0
-			if not _in_pf(b.global_position.x, b.global_position.y, br2):
-				continue
-			if int(b.team) == 0:
-				pshots.append(b)
-			else:
-				ebullets.append(b)
-		for b in pshots:
-			_draw_bullet_node(b)
-		for b in ebullets:
-			_draw_bullet_node(b)
+		var active: Array = _bullet_pool.iter_active()
+		for pass_i in 2:
+			for b in active:
+				if not is_instance_valid(b) or not b.active:
+					continue
+				var is_player := int(b.team) == 0
+				if (pass_i == 0) != is_player:
+					continue
+				var br2 := float(b.radius) if b.get("radius") != null else 4.0
+				if not _in_pf(b.global_position.x, b.global_position.y, br2):
+					continue
+				_draw_bullet_node(b)
 
 	# --- phase veil under Bobina ---
 	if hud.has_method("drawPhaseVeil"):
