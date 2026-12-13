@@ -4701,7 +4701,7 @@ function submitScore(handle){
   const payload={ handle, score:sessionScore, kills:totalKills, rank:rankLetter(), mode:modeTag(), won:endWon?1:0, outfit:selectedOutfit };
   lbState='loading';
   fetch('api/scores',{ method:'POST', credentials:'same-origin', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload) })
-    .then(r=>r.json()).then(d=>{ lbCache=(d&&d.scores)||[]; lbState='ok'; })
+    .then(r=>r.json()).then(d=>{ if(d&&Array.isArray(d.scores)) lbCache=d.scores; lbState='ok'; })
     .catch(()=>{ lbState='error'; });
 }
 const NE=document.getElementById('nameEntry'), NEinput=document.getElementById('ne-input');
