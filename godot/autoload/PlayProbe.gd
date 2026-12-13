@@ -10,10 +10,20 @@ func _ready() -> void:
 		return
 	var q = JavaScriptBridge.eval("location.search", true)
 	_on = str(q).find("probe=1") >= 0
+	if _on:
+		_lift_catchup()
+
+func _lift_catchup() -> void:
+	## SimClock keeps a cap of 2 so a hitch does not rubber-band a real player.
+	## This page is the probe. Headless WebGL here paints at a few fps, and that
+	## cap stretches a half-minute fight until she dies before the gate.
+	if SimClock and "max_catchup_frames" in SimClock and int(SimClock.max_catchup_frames) < 8:
+		SimClock.max_catchup_frames = 8
 
 func _process(_delta: float) -> void:
 	if not _on:
 		return
+	_lift_catchup()
 	var tree := get_tree()
 	if tree == null:
 		return
@@ -65,6 +75,7 @@ func _process(_delta: float) -> void:
 		"aim": snappedf(aim, 0.01),
 		"boss": _boss(tree),
 		"threats": _threats(tree, Vector2(px, py)),
+		"mobs": _mobs(tree, Vector2(px, py)),
 		"pause": pause_on,
 		"settings": settings_on,
 		"sound": sound_on,
@@ -109,6 +120,28 @@ func _threats(tree: SceneTree, origin: Vector2) -> Array:
 	for i in n:
 		var bp2: Vector2 = raw[i][1]
 		out.append([snappedf(bp2.x, 0.1), snappedf(bp2.y, 0.1)])
+	return out
+
+func _mobs(tree: SceneTree, origin: Vector2) -> Array:
+	## Closest living wave bodies. Bullets alone cannot see a formation
+	## that walks through her.
+	var raw: Array = []
+	for e in tree.get_nodes_in_group("enemies"):
+		if not is_instance_valid(e):
+			continue
+		if e.get("dead") == true:
+			continue
+		if "hp" in e and float(e.hp) <= 0.0:
+			continue
+		var p: Vector2 = e.global_position
+		var r := float(e.radius) if "radius" in e else 15.0
+		raw.append([p.distance_squared_to(origin), p, r])
+	raw.sort_custom(func(a, c): return a[0] < c[0])
+	var out: Array = []
+	var n := mini(8, raw.size())
+	for i in n:
+		var p2: Vector2 = raw[i][1]
+		out.append([snappedf(p2.x, 0.1), snappedf(p2.y, 0.1), snappedf(float(raw[i][2]), 0.1)])
 	return out
 
 func _vis(main: Node, path: String) -> bool:
