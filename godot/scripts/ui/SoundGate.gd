@@ -35,7 +35,14 @@ func _ready() -> void:
 		visible = true
 		queue_redraw()
 	set_process_unhandled_input(true)
-	set_process(false)
+	set_process(_open)
+
+func _process(_dt: float) -> void:
+	## HTML #sg-enable animation:musicPulse — glow only, while the gate is up.
+	if _open and visible:
+		queue_redraw()
+	else:
+		set_process(false)
 
 func _unhandled_input(event: InputEvent) -> void:
 	## While open, eat keyboard so Z/X cannot start/play under the modal (HTML gate blocks keys).
@@ -58,6 +65,7 @@ func force_open() -> void:
 	## Dual / QA — re-show gate
 	_open = true
 	visible = true
+	set_process(true)
 	queue_redraw()
 
 func is_blocking() -> bool:
@@ -126,9 +134,7 @@ func _draw() -> void:
 	var by := cy + ch - 118.0
 	_play_btn = Rect2(cx + pad, by, cw - pad * 2.0, 48.0)
 	_mute_btn = Rect2(cx + pad, by + 56.0, cw - pad * 2.0, 40.0)
-	draw_rect(_play_btn, Color(1.0, 0.357, 0.553, 0.98), true)
-	draw_rect(_play_btn, Color(1.0, 0.75, 0.85, 0.55), false, 1.5)
-	draw_string(fb, Vector2(_play_btn.position.x + 28, _play_btn.position.y + 30), "▶ PLAY — FULLSCREEN & SOUND", HORIZONTAL_ALIGNMENT_LEFT, int(_play_btn.size.x - 40), 15, Color(1, 1, 1))
+	_draw_play_button(_play_btn, 12, fb, 16)
 	draw_rect(_mute_btn, Color(1, 1, 1, 0.05), true)
 	draw_rect(_mute_btn, Color(1, 1, 1, 0.18), false, 1.0)
 	draw_string(f, Vector2(_mute_btn.position.x + 90, _mute_btn.position.y + 26), "Play fullscreen, muted", HORIZONTAL_ALIGNMENT_LEFT, int(_mute_btn.size.x - 100), 12, Color(0.784, 0.69, 0.769))
@@ -156,7 +162,9 @@ func _draw_landscape(W: float, H: float) -> void:
 	var cy := (H - ch) * 0.5
 	_card = Rect2(cx, cy, cw, ch)
 	_round_rect(Rect2(cx - 4, cy - 4, cw + 8, ch + 8), 22, Color(1.0, 0.24, 0.47, 0.22), Color(0, 0, 0, 0), 0.0)
-	_round_rect(_card, 18, Color(0.165, 0.094, 0.188, 0.98), Color(1.0, 0.357, 0.553, 0.95), 2.0)
+	# HTML .sg-card linear-gradient(160deg,#2a1830,#3a1030) — mostly top to bottom.
+	_gradient_round(_card, 18, Color(0.165, 0.094, 0.188, 0.98), Color(0.227, 0.063, 0.188, 0.98))
+	_round_rect(_card, 18, Color(0, 0, 0, 0), Color(1.0, 0.357, 0.553, 0.95), 2.0)
 	var ix := cx + pad_x
 	var iy := cy + pad_y
 	var img_r := Rect2(ix, iy, img_w, img_h)
@@ -184,11 +192,72 @@ func _draw_landscape(W: float, H: float) -> void:
 	var by := iy + img_h - mute_h - 6.0 - play_h
 	_play_btn = Rect2(rx, by, btn_w, play_h)
 	_mute_btn = Rect2(rx, by + play_h + 6.0, btn_w, mute_h)
-	_round_rect(_play_btn, 12, Color(0.878, 0.141, 0.416, 0.98), Color(0, 0, 0, 0), 0.0)
-	draw_string(fb, Vector2(_play_btn.position.x, _play_btn.position.y + 34.0), "▶ PLAY — FULLSCREEN & SOUND", HORIZONTAL_ALIGNMENT_CENTER, int(btn_w), 16, Color(1, 1, 1))
+	# HTML #sg-enable is 18px at this width (clamp 15–18). ▶ is a vector — Trebuchet draws it as tofu.
+	_draw_play_button(_play_btn, 12, fb, 18)
 	_round_rect(_mute_btn, 10, Color(1, 1, 1, 0.05), Color(1, 1, 1, 0.18), 1.0)
 	draw_string(f, Vector2(_mute_btn.position.x, _mute_btn.position.y + 26.0), "Play fullscreen, muted", HORIZONTAL_ALIGNMENT_CENTER, int(btn_w), 13, Color(0.784, 0.69, 0.769))
 	draw_string(f, Vector2(cx, cy + ch - 14.0), "A Bobina Council LLC & Grr Finance production", HORIZONTAL_ALIGNMENT_CENTER, int(cw), 11, Color(0.604, 0.545, 0.659))
+
+func _play_pulse() -> float:
+	## CSS musicPulse 2s ease-in-out: 12px/0.3 at the ends, 22px/0.7 at the middle.
+	var u := fposmod(float(Time.get_ticks_msec()) / 2000.0, 1.0)
+	var tri := 1.0 - absf(u * 2.0 - 1.0)
+	return tri * tri * (3.0 - 2.0 * tri)
+
+func _draw_play_button(rect: Rect2, radius: int, font: Font, font_size: int) -> void:
+	## HTML #sg-enable: linear-gradient(180deg,#ff5b8d,#e0246a), radius 12, musicPulse glow.
+	var pulse := _play_pulse()
+	var reach := lerpf(12.0, 22.0, pulse)
+	var alpha := lerpf(0.30, 0.70, pulse)
+	for i in range(6, 0, -1):
+		var t := float(i) / 6.0
+		var grow := reach * t
+		var a := alpha * (1.0 - t) * 0.5
+		_round_rect(rect.grow(grow), radius + int(ceil(grow * 0.35)), Color(1.0, 60.0 / 255.0, 120.0 / 255.0, a), Color(0, 0, 0, 0), 0.0)
+	_gradient_round(rect, radius, Color(1.0, 0.357, 0.553), Color(0.878, 0.141, 0.416))
+	var label := "PLAY — FULLSCREEN & SOUND"
+	var size := font_size
+	var tw := font.get_string_size(label, HORIZONTAL_ALIGNMENT_LEFT, -1, size).x
+	var tri_w := float(size) * 0.62
+	var gap := 8.0
+	while size > 13 and tw + tri_w + gap > rect.size.x - 18.0:
+		size -= 1
+		tw = font.get_string_size(label, HORIZONTAL_ALIGNMENT_LEFT, -1, size).x
+		tri_w = float(size) * 0.62
+	var total := tri_w + gap + tw
+	var x := rect.position.x + (rect.size.x - total) * 0.5
+	var cy := rect.position.y + rect.size.y * 0.5
+	var th := float(size) * 0.72
+	draw_colored_polygon(PackedVector2Array([
+		Vector2(x, cy - th * 0.5),
+		Vector2(x, cy + th * 0.5),
+		Vector2(x + tri_w, cy),
+	]), Color(1, 1, 1))
+	var ascent := font.get_ascent(size)
+	var descent := font.get_descent(size)
+	var baseline := cy + (ascent - descent) * 0.5
+	draw_string(font, Vector2(x + tri_w + gap, baseline), label, HORIZONTAL_ALIGNMENT_LEFT, -1, size, Color(1, 1, 1))
+
+func _gradient_round(rect: Rect2, radius: int, top: Color, bot: Color) -> void:
+	## Vertical fill clipped to the rounded rect. 1px rows; the gate button is ~54px tall.
+	var r := float(mini(radius, int(minf(rect.size.x, rect.size.y) * 0.5)))
+	var h := maxf(rect.size.y, 1.0)
+	var steps := int(ceil(h))
+	for i in steps:
+		var y := rect.position.y + float(i)
+		var t := clampf(float(i) / maxf(h - 1.0, 1.0), 0.0, 1.0)
+		var inset := 0.0
+		var dy := float(i)
+		if dy < r:
+			var dy2 := r - dy
+			inset = r - sqrt(maxf(r * r - dy2 * dy2, 0.0))
+		elif dy > h - r:
+			var dy2 := dy - (h - r)
+			inset = r - sqrt(maxf(r * r - dy2 * dy2, 0.0))
+		var span := rect.size.x - inset * 2.0
+		if span <= 0.0:
+			continue
+		draw_rect(Rect2(rect.position.x + inset, y, span, 1.0), top.lerp(bot, t), true)
 
 func _round_rect(rect: Rect2, radius: int, fill: Color, border: Color, border_w: float) -> void:
 	var sb := StyleBoxFlat.new()
