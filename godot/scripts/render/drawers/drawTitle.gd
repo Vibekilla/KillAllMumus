@@ -395,22 +395,22 @@ func _blit_title_bobina(cx: float, cy: float, sc: float) -> void:
 		ctx.clear_shadow()
 	ctx.restore()
 
-func _draw_auth_chrome(W: float, H: float) -> void:
-	## HTML #bobinaAuth — guest is a single pink pill (no caption). Signed-in is .who chip.
+func _draw_auth_chrome(W: float, _H: float) -> void:
+	## HTML #bobinaAuth — guest pill in the top-right. Signed-in uses the same corner.
 	var force_guest := GameState and GameState.has_meta("dual_mode") and bool(GameState.get_meta("dual_mode"))
 	var logged := false
-	var who := ""
+	var label := "Sign in with Bobina"
 	if not force_guest and ApiClient and ApiClient.authenticated:
 		logged = true
-		who = "Signed in as @%s" % str(ApiClient.me.get("username", "Bobina"))
-	var label := "Cloud sync ready" if logged else "Sign in with Bobina"
+		label = "Signed in as @%s" % str(ApiClient.me.get("username", "Bobina"))
 	ctx.font("bold 13px Trebuchet MS")
 	var tw := float(ctx.measure_text(label).get("width", 140))
 	var btn_w := tw + 32.0
 	var btn_h := 34.0
-	# HTML #bobinaAuth { bottom: 52px } — bottom edge of the pill, above #social
-	var by := H - (10.0 if is_touch else 52.0) - btn_h
-	var bx := W / 2.0 - btn_w / 2.0
+	# HTML #bobinaAuth — top-right of the canvas, clear of Start and #social
+	btn_w = minf(btn_w, 240.0)
+	var by := 10.0
+	var bx := W - 12.0 - btn_w
 	title_btns.append({"x": bx, "y": by, "w": btn_w, "h": btn_h, "id": "login"})
 	if logged:
 		ctx.fill_style("rgba(20,8,16,0.88)")
@@ -437,11 +437,7 @@ func _draw_auth_chrome(W: float, H: float) -> void:
 	ctx.text_align("center")
 	ctx.fill_style("#fff" if not logged else "#ffd0e4")
 	ctx.font("bold 13px Trebuchet MS")
-	ctx.fill_text(label, W / 2.0, by + btn_h / 2.0 + 4.5)
-	if logged and who != "":
-		ctx.fill_style("#ffd0e4")
-		ctx.font("11px Trebuchet MS")
-		ctx.fill_text(who, W / 2.0, by - 6.0)
+	ctx.fill_text(label, bx + btn_w / 2.0, by + btn_h / 2.0 + 4.5)
 	ctx.text_align("left")
 
 func _draw_social_bar(W: float, H: float) -> void:

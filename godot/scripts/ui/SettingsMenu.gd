@@ -95,6 +95,15 @@ func _apply_html_chrome() -> void:
 		var reset_n := vbox.get_node_or_null("ResetInvBtn")
 		if reset_n:
 			_insert_hint(vbox, reset_n, "HintReset", "Clears bought weapons, specials, melee, items & skulls back to the starter kit. Keeps emblems, outfits & NG+ progress.")
+	if vbox and vbox.get_node_or_null("NowPlaying") == null:
+		var anchor: Node = vbox.get_node_or_null("HintMusic")
+		if anchor == null:
+			anchor = music_slider
+		if anchor:
+			var np := preload("res://scripts/ui/NowPlayingBar.gd").new()
+			np.name = "NowPlaying"
+			vbox.add_child(np)
+			vbox.move_child(np, anchor.get_index() + 1)
 	# HTML section labels: Display / Controls / Data (not single “MORE”)
 	var sec_more := vbox.get_node_or_null("SecMore") as Label if vbox else null
 	if sec_more:

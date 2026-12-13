@@ -31,6 +31,7 @@ var title_idle_t: float = 0.0
 var _last_draw_tick: int = -1
 var _login_btn: Button
 var _auth_label: Label
+var _np
 var _pointer_down = false
 var _chrome_vp: SubViewport
 var _chrome_host: Node2D
@@ -45,7 +46,7 @@ func _ready() -> void:
 	for c in get_children():
 		if c.name in ["VBox", "Backdrop"]:
 			c.visible = false
-	# HTML #bobinaAuth — centered above social strip (bottom ~52px on desktop)
+	# HTML #bobinaAuth — top-right of the title, clear of Start and the social chips
 	_auth_label = Label.new()
 	_auth_label.name = "CanvasAuthLabel"
 	_auth_label.add_theme_font_size_override("font_size", 11)
@@ -57,10 +58,15 @@ func _ready() -> void:
 	add_child(_auth_label)
 	_login_btn = Button.new()
 	_login_btn.name = "CanvasLoginBtn"
-	_login_btn.clip_text = false
-	_login_btn.text_overrun_behavior = TextServer.OVERRUN_NO_TRIMMING
+	_login_btn.clip_text = true
+	_login_btn.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	_login_btn.pressed.connect(_on_login_pressed)
 	add_child(_login_btn)
+	_np = preload("res://scripts/ui/NowPlayingBar.gd").new()
+	_np.name = "NowPlaying"
+	_np.z_index = 30
+	add_child(_np)
+	_np.use_pill(true)
 	_layout_auth_chrome()
 	_social_bar = preload("res://scripts/ui/SocialBar.gd").new()
 	_social_bar.z_index = 5
@@ -184,10 +190,12 @@ func _on_state(s: StringName) -> void:
 
 func _sync_visible(st: GameState.State) -> void:
 	visible = st in MENU_STATES
-	# HTML #bobinaAuth is a DOM pill above #social (z-index 18). The canvas
-	# pill was covered by SocialBar chips. The Control is the visible pill.
+	# HTML #bobinaAuth and #nowplay are title-only corner chips.
+	var on_title := visible and st == GameState.State.TITLE
 	if _login_btn:
-		_login_btn.visible = visible and st == GameState.State.TITLE
+		_login_btn.visible = on_title
+	if _np:
+		_np.visible = on_title
 	if _auth_label:
 		_auth_label.visible = false
 	# HTML #social only on desktop title (touch uses SHOUTOUTS modal)
@@ -203,7 +211,7 @@ func _is_touch_ui() -> bool:
 	return DisplayServer.is_touchscreen_available()
 
 func _style_login_btn() -> void:
-	## HTML #bobinaAuth a / .who — pill above the social chips.
+	## HTML #bobinaAuth — compact pill in the title's top-right corner.
 	if _login_btn == null:
 		return
 	_login_btn.focus_mode = Control.FOCUS_NONE
@@ -238,26 +246,35 @@ func _style_login_btn() -> void:
 	_login_btn.add_theme_font_size_override("font_size", 13)
 
 func _layout_auth_chrome() -> void:
-	## HTML #bobinaAuth { bottom: 52px } on desktop, 10px on touch.
+	## HTML #bobinaAuth sits in the title's top-right. #nowplay is the top-left chip.
+	## Neither covers the start pill, the hint lines, or the social strip.
 	if _login_btn == null or _auth_label == null:
 		return
 	_style_login_btn()
-	var touch := _is_touch_ui()
-	var btn_h := 36.0
+	var btn_h := 34.0
 	var font: Font = FontBank.ui_bold if FontBank and FontBank.ui_bold else ThemeDB.fallback_font
 	var tw := font.get_string_size(_login_btn.text, HORIZONTAL_ALIGNMENT_LEFT, -1, 13).x
-	# HTML padding 10px 16px. Width follows the label so it is not ellipsized.
-	var btn_w := maxf(148.0, tw + 36.0)
-	var bottom := 10.0 if touch else 52.0
-	var x := (Config.W - btn_w) * 0.5
-	var y := Config.H - bottom - btn_h
-	# Top-left anchors so size is not thrown away after _ready.
+	# Extra slack so the label is not ellipsized by the stylebox margins.
+	var btn_w := clampf(tw + 44.0, 168.0, 260.0)
+	var margin := 12.0
+	var y := 10.0
+	var x := Config.W - margin - btn_w
 	_login_btn.set_anchors_preset(Control.PRESET_TOP_LEFT)
 	_login_btn.offset_left = x
 	_login_btn.offset_top = y
 	_login_btn.offset_right = x + btn_w
 	_login_btn.offset_bottom = y + btn_h
+	_login_btn.custom_minimum_size = Vector2(btn_w, btn_h)
 	_auth_label.visible = false
+	if _np:
+		# Stay left of the portrait (circle starts near x=407).
+		var np_w := minf(340.0, x - margin - 16.0)
+		_np.set_anchors_preset(Control.PRESET_TOP_LEFT)
+		_np.offset_left = margin
+		_np.offset_top = y
+		_np.offset_right = margin + np_w
+		_np.offset_bottom = y + btn_h
+		_np.custom_minimum_size = Vector2(np_w, btn_h)
 
 func _refresh_auth() -> void:
 	if _auth_label == null:

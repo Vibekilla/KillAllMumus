@@ -77,6 +77,31 @@ func set_volume(v: float) -> void:
 	if vv > 0.01 and enabled and _want_play:
 		_js_play_once()
 
+func next_track() -> void:
+	## User gesture. Starts the playlist if it was off, then skips forward.
+	_arm_transport()
+	_js_eval("try{if(window.kamMusicNext)window.kamMusicNext();}catch(e){}")
+
+func prev_track() -> void:
+	_arm_transport()
+	_js_eval("try{if(window.kamMusicPrev)window.kamMusicPrev();}catch(e){}")
+
+func now_title() -> String:
+	if not OS.has_feature("web") or not ClassDB.class_exists("JavaScriptBridge"):
+		return ""
+	var v = JavaScriptBridge.eval("(window.kamMusicNow?window.kamMusicNow():'')", true)
+	var s := str(v) if v != null else ""
+	if s == "null" or s == "undefined":
+		return ""
+	return s
+
+func _arm_transport() -> void:
+	enabled = true
+	_want_play = true
+	if not OS.has_feature("web"):
+		return
+	_ensure_js_bridge()
+
 func is_web_music() -> bool:
 	return OS.has_feature("web")
 
@@ -134,7 +159,7 @@ func _ensure_js_bridge() -> void:
   var YT_LIST='%s';
   if(window.__kamMusicList===YT_LIST && window.kamMusicPlay) return;
   window.__kamMusicList=YT_LIST;
-  var ytPlayer=null, ytReady=false, ytWant=false, ytVol=100, ytShuffled=false, ytErrSkips=0, ytKickUntil=0, booted=false;
+  var ytPlayer=null, ytReady=false, ytWant=false, ytVol=100, ytShuffled=false, ytLanded=false, ytJumpTo=-1, ytStepFrom=-1, ytStepQueued=0, ytErrSkips=0, ytKickUntil=0, booted=false;
   function ytPost(func, args){
     try{
       var iframe=document.getElementById('ytmusic');
@@ -142,14 +167,21 @@ func _ensure_js_bridge() -> void:
       iframe.contentWindow.postMessage(JSON.stringify({event:'command',func:func,args:args||[],id:'ytmusic',channel:'widget'}),'*');
     }catch(e){}
   }
+  function ytAudibleVol(){
+    var vol=ytLanded?ytVol:0;
+    try{ if(ytPlayer){ ytPlayer.setVolume(vol); if(ytLanded) ytPlayer.unMute(); else ytPlayer.mute(); } }catch(e){}
+    ytPost('setVolume',[vol]); ytPost(ytLanded?'unMute':'mute');
+  }
   function ytKick(){
     if(!ytWant) return;
-    try{ if(ytPlayer){ ytPlayer.setVolume(ytVol); ytPlayer.unMute(); ytPlayer.playVideo(); } }catch(e){}
-    ytPost('setVolume',[ytVol]); ytPost('unMute'); ytPost('playVideo');
+    ytAudibleVol();
+    try{ if(ytPlayer) ytPlayer.playVideo(); }catch(e){}
+    ytPost('playVideo');
   }
   function ytShuffle(){
-    if(ytShuffled) return;
+    if(ytShuffled) return false;
     ytShuffled=true;
+    ytAudibleVol();
     var ytShuffleJump=-1, listed=false;
     try{
       if(ytPlayer){
@@ -167,12 +199,38 @@ func _ensure_js_bridge() -> void:
     }catch(e){}
     ytPost('setLoop',[true]); ytPost('setShuffle',[true]);
     if(ytShuffleJump>=0){
+      ytJumpTo=ytShuffleJump;
       try{ if(ytPlayer) ytPlayer.playVideoAt(ytShuffleJump); }catch(e2){}
       ytPost('playVideoAt',[ytShuffleJump]);
-    }else if(!listed){
+      return true;
+    }
+    if(!listed){
+      ytJumpTo=-2;
       try{ if(ytPlayer) ytPlayer.nextVideo(); }catch(e3){}
       ytPost('nextVideo');
+      return true;
     }
+    return false;
+  }
+  function ytDoStep(dir){
+    if(!ytPlayer){ ytWant=true; ytStepQueued=dir; ytKickUntil=Date.now()+12000; ytKick(); return; }
+    ytStepQueued=0; ytKickUntil=0;
+    var cur=-1, n=0;
+    try{ cur=ytPlayer.getPlaylistIndex()||0; }catch(e){}
+    try{ var list=(ytPlayer.getPlaylist&&ytPlayer.getPlaylist())||[]; n=list.length; }catch(e2){}
+    ytShuffled=true;
+    if(n<=1) ytJumpTo=-1; else { ytJumpTo=-3; ytStepFrom=cur; }
+    try{ if(dir<0) ytPlayer.previousVideo(); else ytPlayer.nextVideo(); }catch(e3){}
+    ytPost(dir<0?'previousVideo':'nextVideo');
+  }
+  function ytNowTitle(){
+    try{
+      if(!ytPlayer||!ytPlayer.getVideoData) return '';
+      var d=ytPlayer.getVideoData()||{};
+      var t=String(d.title||'').replace(/^\\s+|\\s+$/g,'');
+      if(!t||t==='unknown'||t==='undefined') return '';
+      return t;
+    }catch(e){ return ''; }
   }
   function ensureDiv(){
     var el=document.getElementById('ytmusic');
@@ -195,7 +253,21 @@ func _ensure_js_bridge() -> void:
       if(ytPlayer&&ytPlayer.destroy){ try{ ytPlayer.destroy(); }catch(e){} }
       ytPlayer=new YT.Player('ytmusic',{width:2,height:2,playerVars:{autoplay:0,controls:0,disablekb:1,loop:1,listType:'playlist',list:YT_LIST,modestbranding:1,playsinline:1,rel:0,fs:0,origin:location.origin},
         events:{onReady:function(){ ytReady=true; ytKick(); },
-          onStateChange:function(e){ if(e.data===YT.PlayerState.PLAYING){ ytErrSkips=0; ytKickUntil=0; ytShuffle(); } if(e.data===YT.PlayerState.CUED&&ytWant) ytKick(); if(e.data===YT.PlayerState.ENDED&&ytWant){ try{ ytPlayer.nextVideo(); }catch(e2){} ytPost('nextVideo'); } },
+          onStateChange:function(e){
+            if(e.data===YT.PlayerState.PLAYING){
+              if(ytStepQueued){ var q=ytStepQueued; ytStepQueued=0; ytDoStep(q); return; }
+              if(!ytLanded){
+                if(!ytShuffled){ var jumping=ytShuffle(); ytKickUntil=0; if(jumping) return; }
+                else if(ytJumpTo>=0){ var idx=-1; try{ idx=ytPlayer.getPlaylistIndex(); }catch(e1){} if(idx>=0&&idx!==ytJumpTo) return; ytJumpTo=-1; }
+                else if(ytJumpTo===-2){ ytJumpTo=-1; }
+                else if(ytJumpTo===-3){ var idx3=-1; try{ idx3=ytPlayer.getPlaylistIndex(); }catch(e3){} if(idx3>=0&&idx3===ytStepFrom) return; ytJumpTo=-1; }
+                ytLanded=true;
+              }
+              ytErrSkips=0; ytKickUntil=0; ytAudibleVol();
+            }
+            if(e.data===YT.PlayerState.CUED&&ytWant) ytKick();
+            if(e.data===YT.PlayerState.ENDED&&ytWant){ try{ ytPlayer.nextVideo(); }catch(e2){} ytPost('nextVideo'); }
+          },
           onError:function(){ if(!ytWant) return; ytErrSkips++; if(ytErrSkips>12) return; try{ ytPlayer.nextVideo(); }catch(e){} ytPost('nextVideo'); }}});
       window.__kamYtPlayer=ytPlayer;
     }catch(e){ booted=false; console.warn('[kamMusic] inject', e); }
@@ -206,7 +278,10 @@ func _ensure_js_bridge() -> void:
   window.kamMusicSoftPause=function(){ ytKickUntil=0; if(ytPlayer){ try{ ytPlayer.pauseVideo(); }catch(e){} } ytPost('pauseVideo'); };
   setInterval(function(){ if(ytWant && Date.now()<ytKickUntil) ytKick(); }, 1000);
   window.kamMusicVol=function(vol01){ ytVol=Math.round(Math.max(0,Math.min(1,Number(vol01)||0))*100);
-    if(ytReady&&ytPlayer){ try{ ytPlayer.setVolume(ytVol); }catch(e){} } };
+    if(ytReady&&ytPlayer) ytAudibleVol(); };
+  window.kamMusicNext=function(){ ytDoStep(1); };
+  window.kamMusicPrev=function(){ ytDoStep(-1); };
+  window.kamMusicNow=function(){ return ytNowTitle(); };
   if(!document.querySelector('script[src*="youtube.com/iframe_api"]')){
     var s=document.createElement('script'); s.src='https://www.youtube.com/iframe_api'; document.head.appendChild(s);
   }

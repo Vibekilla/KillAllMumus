@@ -21,7 +21,7 @@ snip_path = Path("$SNIP")
 html = html_path.read_text()
 snip = snip_path.read_text()
 
-# Current bridge: playlist marker plus a real shuffle jump after PLAYING.
+# Current bridge: playlist marker, shuffle jump, and mute until that jump lands.
 MARKER = "PLC6gDrhD6E1X_mZ8arMGO48Ta-cpsnuzR"
 if (
     MARKER in html
@@ -29,6 +29,8 @@ if (
     and "kamMusicSoftPause" in html
     and "kamMusicPlay" in html
     and "ytShuffleJump" in html
+    and "ytLanded" in html
+    and "kamMusicNext" in html
 ):
     print("music bridge up to date in", html_path)
     raise SystemExit(0)
