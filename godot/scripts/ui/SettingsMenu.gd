@@ -57,6 +57,7 @@ func _apply_html_chrome() -> void:
 		title.add_theme_font_size_override("font_size", 22)
 	var sub := (vbox.get_node_or_null("Sub") if vbox else null) as Label
 	if sub:
+		sub.text = "Sound, speedrun & display"
 		sub.add_theme_color_override("font_color", OverlayTheme.SUB)
 		sub.add_theme_font_size_override("font_size", 12)
 	for sec_name in ["SecAudio", "SecGame", "SecMouse", "SecMore"]:
@@ -84,30 +85,35 @@ func _apply_html_chrome() -> void:
 	OverlayTheme.split_value_row(sfx_label)
 	OverlayTheme.style_slider(music_slider)
 	OverlayTheme.style_slider(sfx_slider)
+	# Volume, playlist, and the transport live on the Sound card. These rows stay for the saved values.
+	for hidden in [music_label, music_slider, sfx_label, sfx_slider]:
+		OverlayTheme.hide_row(hidden)
 	if speedrun_btn:
 		speedrun_btn.text = "Skip villain monologues"
-	# HTML .set-hint copy under rows
-	if vbox and vbox.get_node_or_null("HintMusic") == null:
-		_insert_hint(vbox, music_slider, "HintMusic", "Bobina's lofi playlist.")
-		_insert_hint(vbox, sfx_slider, "HintSfx", "Shots, hits, pickups and jingles.")
-		if speedrun_btn:
-			_insert_hint(vbox, speedrun_btn, "HintSpeedrun", "“Bobina hates monologues too.” Cuts straight to the fights.")
+	# HTML .set-hint copy under the rows that stayed on this card
+	if vbox and vbox.get_node_or_null("HintSpeedrun") == null and speedrun_btn:
+		_insert_hint(vbox, speedrun_btn, "HintSpeedrun", "“Bobina hates monologues too.” Cuts straight to the fights.")
+	if vbox and vbox.get_node_or_null("HintReset") == null:
 		var reset_n := vbox.get_node_or_null("ResetInvBtn")
 		if reset_n:
 			_insert_hint(vbox, reset_n, "HintReset", "Clears bought weapons, specials, melee, items & skulls back to the starter kit. Keeps emblems, outfits & NG+ progress.")
-	if vbox and vbox.get_node_or_null("NowPlaying") == null:
-		var anchor: Node = vbox.get_node_or_null("HintMusic")
-		if anchor == null:
-			anchor = music_slider
-		if anchor:
-			var np := preload("res://scripts/ui/NowPlayingBar.gd").new()
-			np.name = "NowPlaying"
-			vbox.add_child(np)
-			vbox.move_child(np, anchor.get_index() + 1)
+	var sound_btn: Button = vbox.get_node_or_null("SoundBtn") as Button if vbox else null
+	if vbox and sound_btn == null:
+		sound_btn = Button.new()
+		sound_btn.name = "SoundBtn"
+		sound_btn.text = "🔊 Sound — volume, playlist & tracks"
+		sound_btn.pressed.connect(_on_sound)
+		vbox.add_child(sound_btn)
+		var audio_anchor := vbox.get_node_or_null("SecAudio")
+		if audio_anchor:
+			vbox.move_child(sound_btn, audio_anchor.get_index() + 1)
 	# HTML section labels: Display / Controls / Data (not single “MORE”)
 	var sec_more := vbox.get_node_or_null("SecMore") as Label if vbox else null
 	if sec_more:
 		sec_more.text = "DISPLAY"
+	var sec_audio := vbox.get_node_or_null("SecAudio") as Label if vbox else null
+	if sec_audio:
+		sec_audio.text = "SOUND"
 	var display := (vbox.get_node_or_null("DisplayBtn") if vbox else null) as Button
 	var keybinds := (vbox.get_node_or_null("KeybindsBtn") if vbox else null) as Button
 	var help := (vbox.get_node_or_null("HelpBtn") if vbox else null) as Button
@@ -136,13 +142,16 @@ func _apply_html_chrome() -> void:
 		vbox.add_child(sl)
 		vbox.move_child(sl, speedrun_btn.get_index())
 		OverlayTheme.split_value_row(sl)
+	OverlayTheme.style_button(sound_btn, "cyan")
+	if sound_btn:
+		sound_btn.text = "🔊 Sound — volume, playlist & tracks"
 	OverlayTheme.style_button(display, "cyan")
 	OverlayTheme.style_button(keybinds, "cyan")
 	OverlayTheme.style_button(help, "help")
 	OverlayTheme.style_button(reset_btn, "reset")
 	OverlayTheme.style_button(close, "done")
 	# HTML .set-card fits Reset+Done at 540p; slightly tighter rows than OverlayTheme 40px
-	for b in [display, keybinds, help, reset_btn, close, speedrun_btn]:
+	for b in [sound_btn, display, keybinds, help, reset_btn, close, speedrun_btn]:
 		if b:
 			b.custom_minimum_size.y = 32
 	var ver := (vbox.get_node_or_null("Ver") if vbox else null) as Label
@@ -379,6 +388,11 @@ func _save_setting(key: String, v) -> void:
 	if ProgressStore:
 		ProgressStore.progress["settings"] = st
 		ProgressStore.queue_save()
+
+func _on_sound() -> void:
+	var sm := get_tree().get_first_node_in_group("sound_menu")
+	if sm and sm.has_method("open_menu"):
+		sm.open_menu()
 
 func _on_display() -> void:
 	var dm := get_tree().get_first_node_in_group("display_menu")

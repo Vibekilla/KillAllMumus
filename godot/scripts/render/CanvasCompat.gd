@@ -142,6 +142,8 @@ var _stack: Array = []
 var _xform: Transform2D = Transform2D.IDENTITY
 var _shadow_col: Color = Color(0,0,0,0)
 var _shadow_blur: float = 0.0
+## Baked lotus teardrop (shadow included). Shared so the first frame of a spray does not hitch.
+static var _shared_lotus: ImageTexture
 ## HTML globalCompositeOperation — lighter/screen boost alpha; multiply darkens
 var _gco: String = "source-over"
 ## HTML clip region: {} = none; {kind:"rect"|"circle"|"poly", ...} in world (post-xform) space
@@ -158,6 +160,8 @@ var _rr: Dictionary = {}
 
 func bind(n: CanvasItem) -> void:
 	node = n
+	# Pay the one-time petal raster here, not on the first lotus volley.
+	_lotus_texture()
 
 func begin_frame() -> void:
 	var seen: Array = []
@@ -1971,3 +1975,137 @@ func createRadialGradient(x0, y0, r0, x1, y1, r1) -> CanvasGradient:
 func measure_text(text) -> Dictionary:
 	var f := _active_font()
 	return {"width": f.get_string_size(str(text), HORIZONTAL_ALIGNMENT_LEFT, -1, _font_size).x}
+
+func draw_lotus_petal() -> void:
+	## HTML lotusPetalImg: one 64px sprite, centered, already carrying shadowBlur 8.
+	## Rotation and position come from the current transform. Two triangles, no ear clip.
+	var tex := _lotus_texture()
+	if tex == null:
+		return
+	var half := 32.0
+	var p0 := _xform * Vector2(-half, -half)
+	var p1 := _xform * Vector2(half, -half)
+	var p2 := _xform * Vector2(half, half)
+	var p3 := _xform * Vector2(-half, half)
+	var col := Color(1, 1, 1, _alpha)
+	_ci_tex_poly(
+		PackedVector2Array([p0, p1, p2]),
+		PackedColorArray([col, col, col]),
+		PackedVector2Array([Vector2(0, 0), Vector2(1, 0), Vector2(1, 1)]),
+		tex
+	)
+	_ci_tex_poly(
+		PackedVector2Array([p0, p2, p3]),
+		PackedColorArray([col, col, col]),
+		PackedVector2Array([Vector2(0, 0), Vector2(1, 1), Vector2(0, 1)]),
+		tex
+	)
+
+func _lotus_texture() -> ImageTexture:
+	if _shared_lotus != null:
+		return _shared_lotus
+	# 128 texels over a 64px sprite so the teardrop stays smooth. Glow sigma matches shadowBlur 8.
+	const N := 128
+	const SCALE := 2.0
+	var img := Image.create(N, N, false, Image.FORMAT_RGBA8)
+	img.fill(Color(0, 0, 0, 0))
+	var outer := _teardrop_poly(Vector2(0, -5.6), Vector2(3.2, -1), Vector2(0, 4.2), Vector2(-3.2, -1), 12)
+	var inner := _teardrop_poly(Vector2(0, -3.0), Vector2(1.4, -0.4), Vector2(0, 2.6), Vector2(-1.4, -0.4), 10)
+	var mask := PackedFloat32Array()
+	mask.resize(N * N)
+	var mid := (float(N) - 1.0) * 0.5
+	for y in N:
+		for x in N:
+			var local := Vector2((float(x) - mid) / SCALE, (float(y) - mid) / SCALE)
+			if _point_in_poly(local, outer):
+				mask[y * N + x] = 1.0
+	var blurred := _blur_mask(mask, N, 8.0 * SCALE)
+	var glow := Color(1.0, 138.0 / 255.0, 192.0 / 255.0, 1.0)
+	var light := Color(1.0, 208.0 / 255.0, 230.0 / 255.0, 1.0)
+	var hot := Color(1.0, 91.0 / 255.0, 157.0 / 255.0, 1.0)
+	for y in N:
+		for x in N:
+			var a := blurred[y * N + x]
+			if a < 0.012:
+				continue
+			var local := Vector2((float(x) - mid) / SCALE, (float(y) - mid) / SCALE)
+			var col := glow
+			col.a = clampf(a * 0.62, 0.0, 0.78)
+			if _point_in_poly(local, outer):
+				col = light
+			if _point_in_poly(local, inner):
+				col = hot
+			if local.distance_to(Vector2(0, -4.1)) <= 0.7:
+				col = Color.WHITE
+			img.set_pixel(x, y, col)
+	_shared_lotus = ImageTexture.create_from_image(img)
+	return _shared_lotus
+
+func _teardrop_poly(tip: Vector2, c_right: Vector2, base: Vector2, c_left: Vector2, segs: int) -> PackedVector2Array:
+	var pts := PackedVector2Array()
+	pts.append(tip)
+	pts.append_array(_quad_samples(tip, c_right, base, segs))
+	pts.append_array(_quad_samples(base, c_left, tip, segs))
+	return pts
+
+func _quad_samples(p0: Vector2, p1: Vector2, p2: Vector2, segs: int) -> PackedVector2Array:
+	var out := PackedVector2Array()
+	for i in range(1, segs + 1):
+		var t := float(i) / float(segs)
+		var u := 1.0 - t
+		out.append(u * u * p0 + 2.0 * u * t * p1 + t * t * p2)
+	return out
+
+func _point_in_poly(p: Vector2, poly: PackedVector2Array) -> bool:
+	var inside := false
+	var n := poly.size()
+	if n < 3:
+		return false
+	var j := n - 1
+	for i in n:
+		var a: Vector2 = poly[i]
+		var b: Vector2 = poly[j]
+		if (a.y > p.y) != (b.y > p.y):
+			var dy := b.y - a.y
+			if absf(dy) > 0.0000001:
+				var x_at := (b.x - a.x) * (p.y - a.y) / dy + a.x
+				if p.x < x_at:
+					inside = not inside
+		j = i
+	return inside
+
+func _blur_mask(src: PackedFloat32Array, n: int, sigma: float) -> PackedFloat32Array:
+	var r := mini(28, int(ceil(sigma * 2.2)))
+	if r < 1:
+		return src
+	var kernel := PackedFloat32Array()
+	var sum := 0.0
+	var denom := 2.0 * sigma * sigma
+	for i in range(-r, r + 1):
+		var w := exp(-float(i * i) / denom)
+		kernel.append(w)
+		sum += w
+	if sum <= 0.0:
+		return src
+	for i in kernel.size():
+		kernel[i] = kernel[i] / sum
+	var tmp := PackedFloat32Array()
+	tmp.resize(n * n)
+	var out := PackedFloat32Array()
+	out.resize(n * n)
+	for y in n:
+		var row := y * n
+		for x in n:
+			var acc := 0.0
+			for i in range(-r, r + 1):
+				var xx := clampi(x + i, 0, n - 1)
+				acc += src[row + xx] * kernel[i + r]
+			tmp[row + x] = acc
+	for x in n:
+		for y in n:
+			var acc := 0.0
+			for i in range(-r, r + 1):
+				var yy := clampi(y + i, 0, n - 1)
+				acc += tmp[yy * n + x] * kernel[i + r]
+			out[y * n + x] = acc
+	return out

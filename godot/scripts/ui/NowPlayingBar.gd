@@ -1,6 +1,6 @@
 extends PanelContainer
 ## Previous / now playing / next for the YouTube lofi playlist.
-## Title uses the pill. Settings uses a flat row inside the card.
+## The Sound card uses the flat row. use_pill() is the old title chip, unused on the menu.
 
 var _title: Label
 var _acc: float = 0.0

@@ -153,28 +153,10 @@ func drawPShot(s) -> void:
 		ctx.restore()
 		return
 	if bool(s.get("petal", false)):
-		# Lotus Petals — pink teardrop
+		# Lotus Petals — same teardrop. Baked sprite so the glow is not an ear-clip per petal.
 		ctx.rotate(atan2(vy, vx) + PI / 2.0 + float(tick) * 0.25)
-		ctx.shadow_color("#ff8ac0")
-		ctx.shadow_blur(8)
-		ctx.fill_style("#ffd0e6")
-		ctx.begin_path()
-		ctx.move_to(0, -5.6)
-		ctx.quadratic_curve_to(3.2, -1, 0, 4.2)
-		ctx.quadratic_curve_to(-3.2, -1, 0, -5.6)
-		ctx.fill()
-		ctx.fill_style("#ff5b9d")
-		ctx.begin_path()
-		ctx.move_to(0, -3)
-		ctx.quadratic_curve_to(1.4, -0.4, 0, 2.6)
-		ctx.quadratic_curve_to(-1.4, -0.4, 0, -3)
-		ctx.fill()
-		ctx.fill_style("#fff")
-		ctx.begin_path()
-		ctx.arc(0, -4.1, 0.7, 0, 7)
-		ctx.fill()
-		if ctx.has_method("clear_shadow"):
-			ctx.clear_shadow()
+		if ctx.has_method("draw_lotus_petal"):
+			ctx.draw_lotus_petal()
 		ctx.restore()
 		return
 	if bool(s.get("zap", false)):

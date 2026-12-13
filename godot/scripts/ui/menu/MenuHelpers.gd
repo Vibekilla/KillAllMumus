@@ -230,7 +230,7 @@ static func h_esc(s: String) -> String:
 	return str(s).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 static func any_modal_open() -> bool:
-	## HTML anyModalOpen — settings / help / keybinds / display / shoutouts / name entry
+	## HTML anyModalOpen — settings / help / keybinds / display / sound / shoutouts / name entry
 	var tree := Engine.get_main_loop() as SceneTree
 	if tree == null:
 		return false
@@ -241,7 +241,7 @@ static func any_modal_open() -> bool:
 		if n and n.get("open") != null and bool(n.open):
 			return true
 	# Display / keybinds: visible Control overlays
-	for group in ["display_menu", "keybinds_menu"]:
+	for group in ["display_menu", "keybinds_menu", "sound_menu"]:
 		for n in tree.get_nodes_in_group(group):
 			if n is CanvasItem and (n as CanvasItem).visible:
 				return true

@@ -68,6 +68,18 @@ func _apply_html_chrome() -> void:
 		resume.add_theme_font_size_override("font_size", 18)
 		resume.custom_minimum_size.y = 52
 		resume.text = "▶ RESUME"
+	var sound_btn := (vbox.get_node_or_null("SoundBtn") if vbox else null) as Button
+	if vbox and sound_btn == null:
+		sound_btn = Button.new()
+		sound_btn.name = "SoundBtn"
+		sound_btn.pressed.connect(_on_sound)
+		vbox.add_child(sound_btn)
+		if display:
+			vbox.move_child(sound_btn, display.get_index())
+	OverlayTheme.style_button(sound_btn, "cyan")
+	if sound_btn:
+		sound_btn.text = "🔊 Sound"
+		sound_btn.custom_minimum_size.y = 44
 	OverlayTheme.style_button(display, "cyan")
 	if display:
 		display.text = "🖥 Display"
@@ -345,6 +357,13 @@ func _on_resume() -> void:
 	get_tree().paused = false
 	if AudioBus:
 		AudioBus.sfx("item")
+
+func _on_sound() -> void:
+	var sm = get_parent().get_node_or_null("SoundMenu") if get_parent() else null
+	if sm == null:
+		sm = get_tree().get_first_node_in_group("sound_menu") if get_tree() else null
+	if sm and sm.has_method("open_menu"):
+		sm.open_menu()
 
 func _on_display() -> void:
 	var dm = get_parent().get_node_or_null("DisplayMenu") if get_parent() else null

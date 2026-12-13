@@ -889,6 +889,20 @@ func _run() -> void:
 			if disp.has_method("close_menu"):
 				disp.close_menu()
 
+		# Sound card (HTML #sound) — volume, playlist, previous / next
+		GameState.set_state(GameState.State.TITLE)
+		_force_ui_size(_main)
+		var snd = _main.get_node_or_null("UI/SoundMenu")
+		if snd == null:
+			snd = root.get_tree().get_first_node_in_group("sound_menu") if root else null
+		if snd and snd.has_method("open_menu"):
+			snd.open_menu()
+			for _i in range(6 if fast else 10):
+				await process_frame
+			await _save("godot_menu_sound")
+			if snd.has_method("close_menu"):
+				snd.close_menu()
+
 		# Keybinds overlay (HTML #keybinds)
 		GameState.set_state(GameState.State.TITLE)
 		_force_ui_size(_main)

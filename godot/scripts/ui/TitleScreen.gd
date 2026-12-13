@@ -31,7 +31,6 @@ var title_idle_t: float = 0.0
 var _last_draw_tick: int = -1
 var _login_btn: Button
 var _auth_label: Label
-var _np
 var _pointer_down = false
 var _chrome_vp: SubViewport
 var _chrome_host: Node2D
@@ -62,11 +61,6 @@ func _ready() -> void:
 	_login_btn.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	_login_btn.pressed.connect(_on_login_pressed)
 	add_child(_login_btn)
-	_np = preload("res://scripts/ui/NowPlayingBar.gd").new()
-	_np.name = "NowPlaying"
-	_np.z_index = 30
-	add_child(_np)
-	_np.use_pill(true)
 	_layout_auth_chrome()
 	_social_bar = preload("res://scripts/ui/SocialBar.gd").new()
 	_social_bar.z_index = 5
@@ -190,12 +184,10 @@ func _on_state(s: StringName) -> void:
 
 func _sync_visible(st: GameState.State) -> void:
 	visible = st in MENU_STATES
-	# HTML #bobinaAuth and #nowplay are title-only corner chips.
+	# HTML #bobinaAuth is the title's top-right chip. Track controls live in the Sound card.
 	var on_title := visible and st == GameState.State.TITLE
 	if _login_btn:
 		_login_btn.visible = on_title
-	if _np:
-		_np.visible = on_title
 	if _auth_label:
 		_auth_label.visible = false
 	# HTML #social only on desktop title (touch uses SHOUTOUTS modal)
@@ -246,8 +238,7 @@ func _style_login_btn() -> void:
 	_login_btn.add_theme_font_size_override("font_size", 13)
 
 func _layout_auth_chrome() -> void:
-	## HTML #bobinaAuth sits in the title's top-right. #nowplay is the top-left chip.
-	## Neither covers the start pill, the hint lines, or the social strip.
+	## HTML #bobinaAuth sits in the title's top-right, clear of Start and the social strip.
 	if _login_btn == null or _auth_label == null:
 		return
 	_style_login_btn()
@@ -266,15 +257,6 @@ func _layout_auth_chrome() -> void:
 	_login_btn.offset_bottom = y + btn_h
 	_login_btn.custom_minimum_size = Vector2(btn_w, btn_h)
 	_auth_label.visible = false
-	if _np:
-		# Stay left of the portrait (circle starts near x=407).
-		var np_w := minf(340.0, x - margin - 16.0)
-		_np.set_anchors_preset(Control.PRESET_TOP_LEFT)
-		_np.offset_left = margin
-		_np.offset_top = y
-		_np.offset_right = margin + np_w
-		_np.offset_bottom = y + btn_h
-		_np.custom_minimum_size = Vector2(np_w, btn_h)
 
 func _refresh_auth() -> void:
 	if _auth_label == null:

@@ -1,4 +1,4 @@
-[gd_scene load_steps=23 format=3 uid="uid://main001"]
+[gd_scene load_steps=25 format=3 uid="uid://main001"]
 
 [ext_resource type="Script" path="res://scripts/main/Main.gd" id="1"]
 [ext_resource type="PackedScene" path="res://scenes/player/Player.tscn" id="2"]
@@ -24,6 +24,7 @@
 [ext_resource type="Script" path="res://scripts/html_parity/WorldDraw.gd" id="22"]
 [ext_resource type="Script" path="res://scripts/ui/SoundGate.gd" id="23"]
 [ext_resource type="PackedScene" path="res://scenes/ui/KeybindsMenu.tscn" id="24"]
+[ext_resource type="PackedScene" path="res://scenes/ui/SoundMenu.tscn" id="25"]
 
 [node name="Main" type="Node2D"]
 script = ExtResource("1")
@@ -96,6 +97,7 @@ script = ExtResource("23")
 [node name="DisplayMenu" parent="UI" instance=ExtResource("9")]
 [node name="SettingsMenu" parent="UI" instance=ExtResource("10")]
 [node name="KeybindsMenu" parent="UI" instance=ExtResource("24")]
+[node name="SoundMenu" parent="UI" instance=ExtResource("25")]
 [node name="LeaderboardUI" parent="UI" instance=ExtResource("11")]
 [node name="EndScreen" parent="UI" instance=ExtResource("12")]
 [node name="ArsenalUI" parent="UI" instance=ExtResource("13")]
